@@ -1,0 +1,35 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Python Bytecode & Caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual Environments
+venv/
+.venv/
+env/
+
+# Large binaries & APK assets
+*.xapk
+*.apk
+decompiled_apk/
+unpacked_xapk/
+
+# Archives
+*.zip
+*.tar.gz
+
+# Logs and local dumps
+*.log
+achievements_dump.json
+test_api.py
