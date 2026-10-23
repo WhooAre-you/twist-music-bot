@@ -169,14 +169,19 @@ async def callback_my_account(callback: types.CallbackQuery):
     user_name = p_data.get("name") or "Twist Listener"
     email = p_data.get("mail") or "Not registered"
     phone = user.get("phone_number")
+    is_admin = is_admin_user(telegram_id, callback.from_user.username, phone)
+    role_str = "👑 Administrator" if is_admin else "👤 Member"
+
+    coins_display = f"{coins:,} coins" if isinstance(coins, (int, float)) else f"{coins} coins"
 
     account_text = (
         "👤 <b>My Twist Account</b>\n"
         "────────────────────\n"
         f"📱 <b>Phone:</b> <code>{phone}</code>\n"
+        f"👑 <b>Role:</b> <b>{role_str}</b>\n"
         f"🏷 <b>Name:</b> {user_name}\n"
         f"📧 <b>Email:</b> <code>{email}</code>\n"
-        f"💰 <b>Coins Balance:</b> <b>{coins}</b>\n"
+        f"💰 <b>Coins Balance:</b> <b>{coins_display}</b>\n"
         f"🔄 <b>Auto-Claim:</b> {'Active ✅' if user.get('auto_claim') == 1 else 'Disabled ❌'}\n"
         "────────────────────"
     )
