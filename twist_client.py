@@ -78,6 +78,8 @@ class TwistMusicClient:
             "TGDeviceId": device_id,
             "sessionId": str(uuid.uuid4()),
             "User-Agent": DEFAULT_USER_AGENT,
+            "X-Forwarded-For": "156.205.12.34",
+            "X-Real-IP": "156.205.12.34",
         }
         if access_token:
             headers["Authorization"] = f"Bearer {access_token}"

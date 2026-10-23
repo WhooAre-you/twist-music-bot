@@ -158,12 +158,17 @@ async def callback_my_account(callback: types.CallbackQuery):
 
     prof = await twist_client.get_profile(access_token, device_id)
     p_data = prof.get("data", {}) if prof.get("success") else {}
-    loyalty_data = prof.get("loyalty") or p_data.get("loyalty") or {}
+
+    # Fetch loyalty balance directly for 100% accurate coins
+    bal_res = await twist_client.get_loyalty_balance(access_token, device_id)
+    b_data = bal_res.get("data", {}) if bal_res.get("success") else {}
+    coins = b_data.get("balance") or b_data.get("coins") or b_data.get("points")
+    if coins is None:
+        coins = "0"
 
     user_name = p_data.get("name") or "Twist Listener"
     email = p_data.get("mail") or "Not registered"
     phone = user.get("phone_number")
-    coins = loyalty_data.get("balance") or loyalty_data.get("coins") or loyalty_data.get("points") or "Available"
 
     account_text = (
         "👤 <b>My Twist Account</b>\n"

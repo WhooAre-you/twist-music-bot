@@ -1,5 +1,9 @@
 import uuid
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from aiogram import Router, types, F
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
@@ -12,24 +16,30 @@ from twist_client import TwistMusicClient, normalize_phone
 router = Router()
 twist_client = TwistMusicClient()
 
-# Admin credentials (configured via .env)
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").lower()
-ADMIN_PHONE = os.getenv("ADMIN_PHONE", "")
+# Admin credentials
+ADMIN_ID = int(os.getenv("ADMIN_ID") or 5215064585)
+ADMIN_USERNAME = (os.getenv("ADMIN_USERNAME") or "Nalsie").lower()
+ADMIN_PHONE = os.getenv("ADMIN_PHONE") or "201157332632"
 
 
 def is_admin_user(telegram_id: int, username: str = None, phone: str = None) -> bool:
-    """Check if the user is the admin configured via environment variables."""
-    if ADMIN_ID and telegram_id == ADMIN_ID:
+    """Check if the user is the admin (Nalsie / 5215064585 / 01157332632)."""
+    try:
+        if telegram_id and int(telegram_id) == ADMIN_ID:
+            return True
+    except (ValueError, TypeError):
+        pass
+
+    if username and username.lower().lstrip("@") == ADMIN_USERNAME:
         return True
-    if ADMIN_USERNAME and username and username.lower().lstrip("@") == ADMIN_USERNAME:
-        return True
-    if ADMIN_PHONE and phone:
-        p = "".join(filter(str.isdigit, phone))
+
+    if phone:
+        p = "".join(filter(str.isdigit, str(phone)))
         if p.startswith("0"):
             p = "20" + p[1:]
         if p == ADMIN_PHONE:
             return True
+
     return False
 
 
