@@ -224,10 +224,16 @@ class TwistMusicClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload)
                 data = resp.json() if resp.content else {}
+                if not isinstance(data, dict):
+                    data = {}
 
                 if resp.status_code == 200 and data.get("success"):
-                    token_data = data.get("data", {})
-                    access_token = token_data.get("accessToken") or token_data.get("token")
+                    token_data = data.get("data") or {}
+                    access_token = (
+                        token_data.get("accessToken")
+                        or token_data.get("token")
+                        or token_data.get("jwt")
+                    )
                     refresh_token = token_data.get("refreshToken", "")
                     return {
                         "success": True,
@@ -239,7 +245,9 @@ class TwistMusicClient:
                         "raw_data": token_data,
                     }
 
-                fault = data.get("fault", {}) if isinstance(data, dict) else {}
+                fault = data.get("fault") or {}
+                if not isinstance(fault, dict):
+                    fault = {}
                 err_msg = fault.get("message") or data.get("message") or "Incorrect email or password!"
                 return {"success": False, "error": err_msg, "status_code": resp.status_code}
             except Exception as e:

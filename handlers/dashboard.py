@@ -748,8 +748,9 @@ async def handle_admin_command(message: types.Message):
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 View Registered Users", callback_data="btn_admin_users")
     builder.button(text="📢 Broadcast Message", callback_data="btn_admin_broadcast")
+    builder.button(text="👁️ View Dashboard as Member", callback_data="btn_view_as_member")
     builder.button(text="🔙 Back to Dashboard", callback_data="btn_dashboard")
-    builder.adjust(1, 1, 1)
+    builder.adjust(1)
 
     await message.answer(admin_text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
@@ -783,10 +784,39 @@ async def callback_admin_panel(callback: types.CallbackQuery):
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 View Registered Users", callback_data="btn_admin_users")
     builder.button(text="📢 Broadcast Message", callback_data="btn_admin_broadcast")
+    builder.button(text="👁️ View Dashboard as Member", callback_data="btn_view_as_member")
     builder.button(text="🔙 Back to Dashboard", callback_data="btn_dashboard")
-    builder.adjust(1, 1, 1)
+    builder.adjust(1)
 
     await callback.message.edit_text(admin_text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "btn_view_as_member")
+async def callback_view_as_member(callback: types.CallbackQuery):
+    telegram_id = callback.from_user.id
+    user = await get_user(telegram_id)
+    if not user:
+        await callback.answer("Please log in first with /start", show_alert=True)
+        return
+
+    await callback.answer()
+    # Member dashboard keyboard without admin buttons
+    builder = InlineKeyboardBuilder()
+    builder.button(text="⚡ Complete Daily Tasks", callback_data="btn_complete_tasks")
+    builder.button(text="👤 My Account / Points", callback_data="btn_my_account")
+    builder.button(text="🚪 Logout", callback_data="btn_logout")
+    builder.button(text="👑 Return to Admin Panel", callback_data="btn_admin_panel")
+    builder.adjust(1)
+
+    member_preview_text = (
+        "👁️ <b>Member View (Simulation Mode)</b>\n"
+        "────────────────────\n"
+        f"📱 Connected: <code>{user.get('phone_number')}</code>\n"
+        "👤 Role: <b>Member (Simulated)</b>\n\n"
+        "<i>This is exactly what regular non-admin users see. Stream Songs Quest, Daily Auto-Claim toggle, and Admin Panel are completely hidden from regular members.</i>\n\n"
+        "Choose an action below to test, or return to Admin Panel:"
+    )
+    await callback.message.edit_text(member_preview_text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 
 @router.callback_query(F.data == "btn_admin_users")
