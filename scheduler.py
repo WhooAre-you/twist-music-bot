@@ -88,8 +88,8 @@ async def run_daily_auto_claim(bot: Bot):
 
 
 def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
-    scheduler = AsyncIOScheduler()
-    # Runs daily at 04:00 AM (Cairo time)
-    scheduler.add_job(run_daily_auto_claim, "cron", hour=4, minute=0, args=[bot])
+    scheduler = AsyncIOScheduler(timezone="Africa/Cairo")
+    # Runs daily at 01:05 AM Cairo time (1 hour after midnight reset for safe margin)
+    scheduler.add_job(run_daily_auto_claim, "cron", hour=1, minute=5, args=[bot])
     scheduler.start()
     return scheduler
