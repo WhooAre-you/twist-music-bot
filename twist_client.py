@@ -213,7 +213,8 @@ class TwistMusicClient:
     async def login_with_email_password(self, email: str, password: str, device_id: str) -> Dict[str, Any]:
         """
         Authenticate directly using Email and Password via Twist Account API:
-        POST https://api.twistmena.com/account/auth/mail/login
+        1. POST https://api.twistmena.com/account/auth/mail/login
+        2. Exchange auth code via https://api.twistmena.com/payment/auth/passwordless?code=...
         """
         email = email.strip()
         url = "https://api.twistmena.com/account/auth/mail/login"
@@ -227,23 +228,43 @@ class TwistMusicClient:
                 if not isinstance(data, dict):
                     data = {}
 
-                if resp.status_code == 200 and data.get("success"):
+                # Successful password verification returns 200 or 202
+                if resp.status_code in (200, 202) and data.get("success"):
                     token_data = data.get("data") or {}
+                    auth_code = None
+
+                    if isinstance(token_data, str):
+                        auth_code = token_data
+                    elif isinstance(token_data, dict):
+                        auth_code = token_data.get("code") or token_data.get("authCode")
+
+                    # If auth code was returned, exchange it for tokens at payment/auth/passwordless
+                    if auth_code:
+                        token_url = f"https://api.twistmena.com/payment/auth/passwordless?code={auth_code}"
+                        resp2 = await client.get(token_url, headers=headers)
+                        if resp2.status_code == 200 and resp2.content:
+                            data2 = resp2.json()
+                            if isinstance(data2, dict) and data2.get("data"):
+                                token_data = data2["data"]
+
                     access_token = (
                         token_data.get("accessToken")
                         or token_data.get("token")
                         or token_data.get("jwt")
+                        or token_data.get("idToken")
                     )
                     refresh_token = token_data.get("refreshToken", "")
-                    return {
-                        "success": True,
-                        "access_token": access_token,
-                        "refresh_token": refresh_token,
-                        "tg_token": token_data.get("tgToken"),
-                        "tg_device_id": token_data.get("tgDeviceId") or device_id,
-                        "user_id": token_data.get("userId"),
-                        "raw_data": token_data,
-                    }
+
+                    if access_token:
+                        return {
+                            "success": True,
+                            "access_token": access_token,
+                            "refresh_token": refresh_token,
+                            "tg_token": token_data.get("tgToken"),
+                            "tg_device_id": token_data.get("tgDeviceId") or device_id,
+                            "user_id": token_data.get("userId"),
+                            "raw_data": token_data,
+                        }
 
                 fault = data.get("fault") or {}
                 if not isinstance(fault, dict):
