@@ -154,6 +154,64 @@ class TwistMusicClient:
                 logger.error(f"Error verifying OTP: {e}")
                 return {"success": False, "error": str(e)}
 
+    async def request_email_otp(self, email: str, device_id: str) -> Dict[str, Any]:
+        """
+        Request OTP to user's email address via Dlogin/sendmailotp.
+        """
+        email = email.strip()
+        url = f"{self.base_url}Dlogin/sendmailotp"
+        headers = self._get_headers(device_id)
+        payload = {"email": email}
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+                data = resp.json() if resp.content else {}
+                header = data.get("responseHeader", {}) if isinstance(data, dict) else {}
+                status_code = str(header.get("statusCode", ""))
+                msg = header.get("message", "")
+
+                if resp.status_code == 200 and status_code in ("0", "") and "does not exist" not in msg:
+                    return {"success": True, "data": data, "email": email}
+
+                err_msg = msg or data.get("message") or resp.text
+                return {"success": False, "error": err_msg, "status_code": resp.status_code}
+            except Exception as e:
+                logger.error(f"Error requesting email OTP: {e}")
+                return {"success": False, "error": str(e)}
+
+    async def verify_email_otp(self, email: str, otp_code: str, device_id: str) -> Dict[str, Any]:
+        """
+        Verify the email OTP code via Dlogin/verifyV2 and retrieve tokens.
+        """
+        email = email.strip()
+        url = f"{self.base_url}Dlogin/verifyV2"
+        headers = self._get_headers(device_id)
+        payload = {"email": email, "verifyCode": str(otp_code).strip()}
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+                data = resp.json() if resp.content else {}
+                if resp.status_code == 200 and ("accessToken" in data or "token" in data):
+                    access_token = data.get("accessToken") or data.get("token")
+                    refresh_token = data.get("refreshToken", "")
+                    return {
+                        "success": True,
+                        "access_token": access_token,
+                        "refresh_token": refresh_token,
+                        "tg_token": data.get("tgToken"),
+                        "tg_device_id": data.get("tgDeviceId") or device_id,
+                        "user_id": data.get("userId"),
+                        "raw_data": data,
+                    }
+                header = data.get("responseHeader", {}) if isinstance(data, dict) else {}
+                err_msg = header.get("message") or header.get("responseMessage") or data.get("message") or resp.text
+                return {"success": False, "error": err_msg, "status_code": resp.status_code}
+            except Exception as e:
+                logger.error(f"Error verifying email OTP: {e}")
+                return {"success": False, "error": str(e)}
+
     async def refresh_session(self, refresh_token: str, device_id: str) -> Dict[str, Any]:
         """
         Refresh active session using refresh_token via mondia/getToken.

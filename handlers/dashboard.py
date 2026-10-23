@@ -277,6 +277,11 @@ async def run_stream_booster(bot, telegram_id: int, target_count: int, stop_even
         current = prog.get("current", 0) if prog.get("success") else 0
         streams_added = 0
 
+        # Milestone reward table: {tracks_milestone: coins_reward}
+        MILESTONE_REWARDS = {50: 100, 100: 200, 150: 300, 200: 400, 250: 500}
+        # Mark milestones that were already completed prior to this session
+        notified_milestones = set(m for m in MILESTONE_REWARDS if m <= current)
+
         while not stop_event.is_set() and current < target_count:
             # Wait 45 seconds responsively (checks stop_event every second)
             for _ in range(45):
@@ -311,6 +316,38 @@ async def run_stream_booster(bot, telegram_id: int, target_count: int, stop_even
                     current = srv_prog.get("current", current)
                     if telegram_id in ACTIVE_STREAM_TASKS:
                         ACTIVE_STREAM_TASKS[telegram_id]["current"] = current
+
+            # Check and notify if any milestone was just reached
+            for m, reward in sorted(MILESTONE_REWARDS.items()):
+                if current >= m and m not in notified_milestones:
+                    notified_milestones.add(m)
+                    bal_res = await twist_client.get_loyalty_balance(access_token, device_id)
+                    coins_info = ""
+                    if bal_res.get("success"):
+                        pts = bal_res.get("data", {}).get("balance")
+                        if pts is not None:
+                            coins_info = f"\n💰 <b>Current Balance:</b> <code>{pts} coins</code>"
+
+                    status_line = (
+                        f"⚡ <i>Streaming session is still active and continuing towards target ({target_count} tracks)...</i>"
+                        if current < target_count
+                        else "🏁 <i>Final target reached!</i>"
+                    )
+
+                    milestone_alert = (
+                        f"🎯 <b>Milestone Completed! ({m}/250 tracks)</b>\n"
+                        "────────────────────\n"
+                        f"🎉 You have completed <b>{m} tracks</b>!\n"
+                        f"🎁 <b>Milestone Reward:</b> <b>+{reward} coins unlocked</b>"
+                        f"{coins_info}\n"
+                        f"📊 <b>Overall Progress:</b> <code>{current}/250 tracks</code>\n"
+                        "────────────────────\n"
+                        f"{status_line}"
+                    )
+                    try:
+                        await bot.send_message(chat_id=telegram_id, text=milestone_alert, parse_mode="HTML")
+                    except Exception:
+                        pass
 
         # Session finished or reached target
         if not stop_event.is_set() and current >= target_count:

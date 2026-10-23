@@ -44,7 +44,7 @@ def is_admin_user(telegram_id: int, username: str = None, phone: str = None) -> 
 
 
 class AuthStates(StatesGroup):
-    waiting_for_phone = State()
+    waiting_for_input = State()
     waiting_for_otp = State()
 
 
@@ -76,8 +76,9 @@ async def handle_start(message: types.Message, state: FSMContext):
     if user and user.get("access_token"):
         # User is already logged in
         is_admin = is_admin_user(telegram_id, message.from_user.username, user.get("phone_number"))
+        acc_label = "Email" if "@" in str(user.get("phone_number", "")) else "Phone"
         await message.answer(
-            f"👋 Welcome back! Connected Phone: <code>{user.get('phone_number')}</code>\n\n"
+            f"👋 Welcome back! Connected {acc_label}: <code>{user.get('phone_number')}</code>\n\n"
             "Choose an option from the dashboard below:",
             reply_markup=get_dashboard_keyboard(user.get("auto_claim", 0), is_admin=is_admin),
             parse_mode="HTML",
@@ -85,44 +86,67 @@ async def handle_start(message: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    await state.set_state(AuthStates.waiting_for_phone)
+    await state.set_state(AuthStates.waiting_for_input)
     await message.answer(
         "👋 Welcome to the <b>Twist Music Automation Bot</b>!\n\n"
-        "Please enter your Egyptian mobile phone number to log in via SMS OTP:\n"
-        "<i>(e.g., 011xxxxxxxx or +2011xxxxxxxx)</i>",
+        "Please enter your <b>Egyptian Phone Number</b> or <b>Email Address</b> to log in:\n\n"
+        "📱 <b>Phone:</b> <code>011xxxxxxxx</code> or <code>+2011xxxxxxxx</code>\n"
+        "✉️ <b>Email:</b> <code>yourname@example.com</code>",
         parse_mode="HTML",
     )
 
 
-@router.message(StateFilter(AuthStates.waiting_for_phone))
-async def handle_phone_input(message: types.Message, state: FSMContext):
-    phone_raw = message.text.strip()
-    phone = normalize_phone(phone_raw)
+@router.message(StateFilter(AuthStates.waiting_for_input))
+async def handle_identifier_input(message: types.Message, state: FSMContext):
+    raw_input = message.text.strip()
+    device_id = uuid.uuid4().hex[:16]
 
-    if not (phone.startswith("201") and len(phone) == 12 and phone.isdigit()):
-        await message.answer(
-            "⚠️ Invalid Egyptian phone number. Please enter a valid number\n"
-            "<i>(Example: 01012345678 or +201012345678)</i>",
+    # Check if input is an email address
+    if "@" in raw_input and "." in raw_input:
+        email = raw_input.lower()
+        sent_msg = await message.answer(f"⏳ Requesting Email OTP for <code>{email}</code>...", parse_mode="HTML")
+        otp_res = await twist_client.request_email_otp(email, device_id)
+
+        if not otp_res.get("success"):
+            await sent_msg.edit_text(
+                f"❌ Failed to request Email OTP:\n<b>{otp_res.get('error', 'Unknown error')}</b>\n\n"
+                "Please verify your email address and try again:",
+                parse_mode="HTML",
+            )
+            return
+
+        await state.update_data(identifier=email, auth_type="email", device_id=device_id)
+        await state.set_state(AuthStates.waiting_for_otp)
+        await sent_msg.edit_text(
+            f"📩 Verification code sent to <code>{email}</code>!\n\n"
+            "Please check your inbox (and spam folder) and enter the confirmation code below:",
             parse_mode="HTML",
         )
         return
 
-    device_id = uuid.uuid4().hex[:16]
-    sent_msg = await message.answer(f"⏳ Requesting SMS OTP for <code>{phone}</code>...", parse_mode="HTML")
+    # Otherwise treat as Egyptian phone number
+    phone = normalize_phone(raw_input)
+    if not (phone.startswith("201") and len(phone) == 12 and phone.isdigit()):
+        await message.answer(
+            "⚠️ Invalid input. Please enter a valid Egyptian mobile number or email address:\n"
+            "<i>(Examples: 01012345678 or user@example.com)</i>",
+            parse_mode="HTML",
+        )
+        return
 
+    sent_msg = await message.answer(f"⏳ Requesting SMS OTP for <code>{phone}</code>...", parse_mode="HTML")
     otp_res = await twist_client.request_otp(phone, device_id)
 
     if not otp_res.get("success"):
         await sent_msg.edit_text(
-            f"❌ Failed to request OTP:\n<b>{otp_res.get('error', 'Unknown error')}</b>\n\n"
+            f"❌ Failed to request SMS OTP:\n<b>{otp_res.get('error', 'Unknown error')}</b>\n\n"
             "Please check your number and try again:",
             parse_mode="HTML",
         )
         return
 
-    await state.update_data(phone=phone, device_id=device_id)
+    await state.update_data(identifier=phone, auth_type="phone", device_id=device_id)
     await state.set_state(AuthStates.waiting_for_otp)
-
     await sent_msg.edit_text(
         f"📩 SMS OTP sent to <code>{phone}</code>!\n\n"
         "Please enter the 4-digit confirmation code below:",
@@ -134,21 +158,25 @@ async def handle_phone_input(message: types.Message, state: FSMContext):
 async def handle_otp_input(message: types.Message, state: FSMContext):
     otp_code = message.text.strip()
     if not (otp_code.isdigit() and len(otp_code) in (4, 6)):
-        await message.answer("⚠️ Please enter a valid numerical OTP code:")
+        await message.answer("⚠️ Please enter a valid numerical confirmation code:")
         return
 
     data = await state.get_data()
-    phone = data.get("phone")
+    identifier = data.get("identifier")
+    auth_type = data.get("auth_type", "phone")
     device_id = data.get("device_id")
 
-    verifying_msg = await message.answer("⏳ Verifying OTP with Twist Music server...")
+    verifying_msg = await message.answer("⏳ Verifying code with Twist Music server...")
 
-    verify_res = await twist_client.verify_otp(phone, otp_code, device_id)
+    if auth_type == "email":
+        verify_res = await twist_client.verify_email_otp(identifier, otp_code, device_id)
+    else:
+        verify_res = await twist_client.verify_otp(identifier, otp_code, device_id)
 
     if not verify_res.get("success"):
         await verifying_msg.edit_text(
-            f"❌ Verification failed:\n<b>{verify_res.get('error', 'Invalid OTP')}</b>\n\n"
-            "Please enter the code again, or send /start to re-enter your phone number.",
+            f"❌ Verification failed:\n<b>{verify_res.get('error', 'Invalid or expired code')}</b>\n\n"
+            "Please enter the code again, or send /start to restart login.",
             parse_mode="HTML",
         )
         return
@@ -159,7 +187,7 @@ async def handle_otp_input(message: types.Message, state: FSMContext):
 
     await save_user(
         telegram_id=telegram_id,
-        phone_number=phone,
+        phone_number=identifier,
         device_id=device_id,
         access_token=access_token,
         refresh_token=refresh_token,
@@ -167,10 +195,11 @@ async def handle_otp_input(message: types.Message, state: FSMContext):
     )
 
     await state.clear()
-    is_admin = is_admin_user(telegram_id, message.from_user.username, phone)
+    is_admin = is_admin_user(telegram_id, message.from_user.username, identifier)
+    acc_label = "Email" if auth_type == "email" else "Phone"
     await verifying_msg.edit_text(
         f"🎉 <b>Authentication Successful!</b>\n\n"
-        f"Connected Phone: <code>{phone}</code>\n\n"
+        f"Connected {acc_label}: <code>{identifier}</code>\n\n"
         "Select an action from your dashboard below:",
         reply_markup=get_dashboard_keyboard(0, is_admin=is_admin),
         parse_mode="HTML",
