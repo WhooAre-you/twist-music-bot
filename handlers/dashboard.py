@@ -12,8 +12,12 @@ from database import (
     delete_user,
     get_all_users,
     get_users_count,
+    get_user_accounts,
+    switch_active_account,
+    delete_account_by_id,
+    save_account,
 )
-from handlers.auth import get_dashboard_keyboard, is_admin_user, ADMIN_ID, ADMIN_USERNAME
+from handlers.auth import get_dashboard_keyboard, is_admin_user, ADMIN_ID, ADMIN_USERNAME, AuthStates
 from twist_client import TwistMusicClient, REAL_DAILY_QUESTS
 
 router = Router()
@@ -574,6 +578,140 @@ async def callback_stop_stream(callback: types.CallbackQuery):
     builder.button(text="🔙 Back to Dashboard", callback_data="btn_dashboard")
     builder.adjust(1, 1)
     await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+# =========================================================================
+# MULTI-ACCOUNT MANAGEMENT (ADMIN)
+# =========================================================================
+
+@router.callback_query(F.data == "btn_manage_accounts")
+async def callback_manage_accounts(callback: types.CallbackQuery):
+    telegram_id = callback.from_user.id
+    user = await get_user(telegram_id)
+    if not user:
+        await callback.answer("Please log in first with /start", show_alert=True)
+        return
+
+    is_admin = is_admin_user(telegram_id, callback.from_user.username, user.get("phone_number"))
+    if not is_admin:
+        await callback.answer("⛔ Multi-Account management is an Admin feature.", show_alert=True)
+        return
+
+    await callback.answer()
+    accounts = await get_user_accounts(telegram_id)
+    active_acc = next((a for a in accounts if a.get("is_active") == 1), None)
+    active_phone = active_acc.get("phone_number") if active_acc else user.get("phone_number")
+
+    text_lines = [
+        "📱 <b>Twist Account Manager (Multi-Session)</b>",
+        "────────────────────",
+        f"👑 <b>Current Active Account:</b> <code>{active_phone}</code>\n",
+        "<b>Connected Sessions:</b>",
+    ]
+
+    for a in accounts:
+        badge = " [Active 👑]" if a.get("is_active") == 1 else ""
+        auto_badge = " [Auto-Claim: ON ✅]" if a.get("auto_claim") == 1 else " [Auto-Claim: OFF ❌]"
+        text_lines.append(f"• <code>{a.get('phone_number')}</code>{badge}{auto_badge}")
+
+    text_lines.append("\n<i>All accounts with Auto-Claim ON will be claimed automatically every night at 01:05 AM!</i>")
+    text = "\n".join(text_lines)
+
+    builder = InlineKeyboardBuilder()
+    # Buttons to switch to inactive accounts
+    for a in accounts:
+        if a.get("is_active") != 1:
+            builder.button(
+                text=f"🔘 Switch to {a.get('phone_number')}",
+                callback_data=f"btn_switch_acc_{a.get('id')}",
+            )
+
+    builder.button(text="➕ Link New Account", callback_data="btn_add_account")
+    if len(accounts) > 1:
+        builder.button(text="🗑️ Remove an Account", callback_data="btn_remove_acc_menu")
+    builder.button(text="🔙 Back to Dashboard", callback_data="btn_dashboard")
+    builder.adjust(1)
+    await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("btn_switch_acc_"))
+async def callback_switch_account(callback: types.CallbackQuery):
+    telegram_id = callback.from_user.id
+    acc_id_str = callback.data.split("_")[-1]
+    acc_id = int(acc_id_str) if acc_id_str.isdigit() else 0
+
+    switched = await switch_active_account(telegram_id, acc_id)
+    if not switched:
+        await callback.answer("Account not found.", show_alert=True)
+        return
+
+    await callback.answer(f"Switched active account to {switched.get('phone_number')}!", show_alert=True)
+    # Refresh the account manager view
+    await callback_manage_accounts(callback)
+
+
+@router.callback_query(F.data == "btn_add_account")
+async def callback_add_account(callback: types.CallbackQuery, state: FSMContext):
+    telegram_id = callback.from_user.id
+    user = await get_user(telegram_id)
+    if not user or not is_admin_user(telegram_id, callback.from_user.username, user.get("phone_number")):
+        await callback.answer("Admin only.", show_alert=True)
+        return
+
+    await callback.answer()
+    await state.set_state(AuthStates.waiting_for_input)
+    prompt_text = (
+        "➕ <b>Link New Twist Music Account</b>\n"
+        "────────────────────\n"
+        "Please enter the <b>Egyptian Phone Number</b> or <b>Email Address</b> of the new account:\n\n"
+        "📱 <b>Phone:</b> <code>011xxxxxxxx</code> or <code>+2011xxxxxxxx</code>\n"
+        "✉️ <b>Email:</b> <code>user@example.com</code>\n\n"
+        "<i>Send /start anytime to cancel.</i>"
+    )
+    await callback.message.answer(prompt_text, parse_mode="HTML")
+
+
+@router.callback_query(F.data == "btn_remove_acc_menu")
+async def callback_remove_acc_menu(callback: types.CallbackQuery):
+    telegram_id = callback.from_user.id
+    accounts = await get_user_accounts(telegram_id)
+    inactive_accounts = [a for a in accounts if a.get("is_active") != 1]
+
+    if not inactive_accounts:
+        await callback.answer("Cannot remove the only active account. Log out instead.", show_alert=True)
+        return
+
+    await callback.answer()
+    text = (
+        "🗑️ <b>Remove Linked Account</b>\n"
+        "────────────────────\n"
+        "Select an account session to disconnect from the bot:\n"
+        "<i>(Active account cannot be removed while in use)</i>"
+    )
+    builder = InlineKeyboardBuilder()
+    for a in inactive_accounts:
+        builder.button(
+            text=f"❌ Remove {a.get('phone_number')}",
+            callback_data=f"btn_do_del_acc_{a.get('id')}",
+        )
+    builder.button(text="🔙 Back to Accounts", callback_data="btn_manage_accounts")
+    builder.adjust(1)
+    await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("btn_do_del_acc_"))
+async def callback_do_delete_account(callback: types.CallbackQuery):
+    telegram_id = callback.from_user.id
+    acc_id_str = callback.data.split("_")[-1]
+    acc_id = int(acc_id_str) if acc_id_str.isdigit() else 0
+
+    deleted = await delete_account_by_id(telegram_id, acc_id)
+    if deleted:
+        await callback.answer("Account session removed.", show_alert=True)
+    else:
+        await callback.answer("Failed to remove account.", show_alert=True)
+
+    await callback_manage_accounts(callback)
 
 
 # =========================================================================

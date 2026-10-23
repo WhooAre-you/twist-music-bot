@@ -10,7 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from database import get_user, save_user
+from database import get_user, save_user, save_account
 from twist_client import TwistMusicClient, normalize_phone
 
 router = Router()
@@ -57,6 +57,7 @@ def get_dashboard_keyboard(auto_claim: int = 0, is_admin: bool = False) -> types
         builder.button(text="🎵 Stream Songs Quest", callback_data="btn_stream_booster")
         auto_text = "🔄 Daily Auto-Claim: ON ✅" if auto_claim == 1 else "🔄 Daily Auto-Claim: OFF ❌"
         builder.button(text=auto_text, callback_data="btn_toggle_autoclaim")
+        builder.button(text="📱 Manage Accounts", callback_data="btn_manage_accounts")
 
     builder.button(text="👤 My Account / Points", callback_data="btn_my_account")
 
@@ -184,18 +185,19 @@ async def handle_otp_input(message: types.Message, state: FSMContext):
     access_token = verify_res["access_token"]
     refresh_token = verify_res.get("refresh_token", "")
     telegram_id = message.from_user.id
+    is_admin = is_admin_user(telegram_id, message.from_user.username, identifier)
 
-    await save_user(
+    await save_account(
         telegram_id=telegram_id,
         phone_number=identifier,
         device_id=device_id,
         access_token=access_token,
         refresh_token=refresh_token,
-        auto_claim=0,
+        auto_claim=1 if is_admin else 0,
+        set_active=True,
     )
 
     await state.clear()
-    is_admin = is_admin_user(telegram_id, message.from_user.username, identifier)
     acc_label = "Email" if auth_type == "email" else "Phone"
     await verifying_msg.edit_text(
         f"🎉 <b>Authentication Successful!</b>\n\n"
