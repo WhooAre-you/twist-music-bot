@@ -1,12 +1,17 @@
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/my-ip") {
+      const res = await fetch("https://ipapi.co/json/");
+      return res;
+    }
+
     const targetUrl = new URL("https://api.twistmena.com/music" + url.pathname + url.search);
 
     const headers = new Headers();
     for (const [key, value] of request.headers.entries()) {
       const lower = key.toLowerCase();
-      // Drop Cloudflare and hop-by-hop headers
       if (
         lower.startsWith("cf-") ||
         lower.startsWith("x-forwarded") ||
