@@ -45,6 +45,8 @@ def is_admin_user(telegram_id: int, username: str = None, phone: str = None) -> 
 
 class AuthStates(StatesGroup):
     waiting_for_input = State()
+    waiting_for_phone = State()
+    waiting_for_email = State()
     waiting_for_password = State()
     waiting_for_otp = State()
 
@@ -88,12 +90,92 @@ async def handle_start(message: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    await state.set_state(AuthStates.waiting_for_input)
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📱 Login with Phone Number", callback_data="btn_choose_login_phone")
+    builder.button(text="✉️ Login with Email & Password", callback_data="btn_choose_login_email")
+    builder.adjust(1)
+
     await message.answer(
         "👋 Welcome to the <b>Twist Music Automation Bot</b>!\n\n"
-        "Please enter your <b>Egyptian Phone Number</b> or <b>Email Address</b> to log in:\n\n"
-        "📱 <b>Phone:</b> <code>011xxxxxxxx</code> or <code>+2011xxxxxxxx</code>\n"
-        "✉️ <b>Email:</b> <code>yourname@example.com</code>",
+        "Please choose your preferred login method below:",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "btn_choose_login_phone")
+async def callback_choose_login_phone(callback: types.CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.set_state(AuthStates.waiting_for_phone)
+    await callback.message.answer(
+        "📱 <b>Phone Number Login</b>\n"
+        "────────────────────\n"
+        "Please enter your Egyptian mobile phone number:\n"
+        "<i>(e.g., 011xxxxxxxx or +2011xxxxxxxx)</i>",
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "btn_choose_login_email")
+async def callback_choose_login_email(callback: types.CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.set_state(AuthStates.waiting_for_email)
+    await callback.message.answer(
+        "✉️ <b>Email & Password Login</b>\n"
+        "────────────────────\n"
+        "Please enter your registered <b>Email Address</b>:\n"
+        "<i>(e.g., user@example.com)</i>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(StateFilter(AuthStates.waiting_for_email))
+async def handle_email_input(message: types.Message, state: FSMContext):
+    raw_email = message.text.strip().lower()
+    if "@" not in raw_email or "." not in raw_email:
+        await message.answer("⚠️ Please enter a valid email address (e.g., user@example.com):")
+        return
+
+    device_id = uuid.uuid4().hex[:16]
+    await state.update_data(email=raw_email, device_id=device_id)
+    await state.set_state(AuthStates.waiting_for_password)
+    await message.answer(
+        f"📧 Email recognized: <code>{raw_email}</code>\n\n"
+        "🔑 Please enter your <b>Twist Account Password</b>:\n"
+        "<i>(Your message containing the password will be deleted automatically for security)</i>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(StateFilter(AuthStates.waiting_for_phone))
+async def handle_phone_input_specific(message: types.Message, state: FSMContext):
+    phone_raw = message.text.strip()
+    phone = normalize_phone(phone_raw)
+    if not (phone.startswith("201") and len(phone) == 12 and phone.isdigit()):
+        await message.answer(
+            "⚠️ Invalid Egyptian phone number. Please enter a valid number\n"
+            "<i>(Example: 01012345678 or +201012345678)</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    device_id = uuid.uuid4().hex[:16]
+    sent_msg = await message.answer(f"⏳ Requesting SMS OTP for <code>{phone}</code>...", parse_mode="HTML")
+    otp_res = await twist_client.request_otp(phone, device_id)
+
+    if not otp_res.get("success"):
+        await sent_msg.edit_text(
+            f"❌ Failed to request SMS OTP:\n<b>{otp_res.get('error', 'Unknown error')}</b>\n\n"
+            "Please check your number and try again:",
+            parse_mode="HTML",
+        )
+        return
+
+    await state.update_data(identifier=phone, auth_type="phone", device_id=device_id)
+    await state.set_state(AuthStates.waiting_for_otp)
+    await sent_msg.edit_text(
+        f"📩 SMS OTP sent to <code>{phone}</code>!\n\n"
+        "Please enter the 4-digit confirmation code below:",
         parse_mode="HTML",
     )
 

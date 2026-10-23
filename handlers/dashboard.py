@@ -659,16 +659,18 @@ async def callback_add_account(callback: types.CallbackQuery, state: FSMContext)
         return
 
     await callback.answer()
-    await state.set_state(AuthStates.waiting_for_input)
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📱 Link by Phone Number", callback_data="btn_choose_login_phone")
+    builder.button(text="✉️ Link by Email & Password", callback_data="btn_choose_login_email")
+    builder.button(text="🔙 Back to Accounts", callback_data="btn_manage_accounts")
+    builder.adjust(1)
+
     prompt_text = (
         "➕ <b>Link New Twist Music Account</b>\n"
         "────────────────────\n"
-        "Please enter the <b>Egyptian Phone Number</b> or <b>Email Address</b> of the new account:\n\n"
-        "📱 <b>Phone:</b> <code>011xxxxxxxx</code> or <code>+2011xxxxxxxx</code>\n"
-        "✉️ <b>Email:</b> <code>user@example.com</code>\n\n"
-        "<i>Send /start anytime to cancel.</i>"
+        "Choose your preferred login method for the new account:"
     )
-    await callback.message.answer(prompt_text, parse_mode="HTML")
+    await callback.message.edit_text(prompt_text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 
 @router.callback_query(F.data == "btn_remove_acc_menu")
