@@ -1,3 +1,4 @@
+import os
 import asyncio
 import uuid
 import logging
@@ -7,7 +8,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = "Twist/11.5.1 (Linux; Android 14; Mobile; SM-S918B)"
-BASE_URL = "https://api.twistmena.com/music/"
+BASE_URL = os.getenv("TWIST_BASE_URL", "https://api.twistmena.com/music/").rstrip("/") + "/"
 
 # Official daily quests matching the in-app "Earn" UI
 REAL_DAILY_QUESTS = [
