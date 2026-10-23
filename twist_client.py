@@ -210,6 +210,42 @@ class TwistMusicClient:
                 logger.error(f"Error verifying email OTP: {e}")
                 return {"success": False, "error": str(e)}
 
+    async def login_with_email_password(self, email: str, password: str, device_id: str) -> Dict[str, Any]:
+        """
+        Authenticate directly using Email and Password via Twist Account API:
+        POST https://api.twistmena.com/account/auth/mail/login
+        """
+        email = email.strip()
+        url = "https://api.twistmena.com/account/auth/mail/login"
+        headers = self._get_headers(device_id)
+        payload = {"mail": email, "password": password}
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+                data = resp.json() if resp.content else {}
+
+                if resp.status_code == 200 and data.get("success"):
+                    token_data = data.get("data", {})
+                    access_token = token_data.get("accessToken") or token_data.get("token")
+                    refresh_token = token_data.get("refreshToken", "")
+                    return {
+                        "success": True,
+                        "access_token": access_token,
+                        "refresh_token": refresh_token,
+                        "tg_token": token_data.get("tgToken"),
+                        "tg_device_id": token_data.get("tgDeviceId") or device_id,
+                        "user_id": token_data.get("userId"),
+                        "raw_data": token_data,
+                    }
+
+                fault = data.get("fault", {}) if isinstance(data, dict) else {}
+                err_msg = fault.get("message") or data.get("message") or "Incorrect email or password!"
+                return {"success": False, "error": err_msg, "status_code": resp.status_code}
+            except Exception as e:
+                logger.error(f"Error during email/password login: {e}")
+                return {"success": False, "error": str(e)}
+
     async def refresh_session(self, refresh_token: str, device_id: str) -> Dict[str, Any]:
         """
         Refresh active session using refresh_token via mondia/getToken.

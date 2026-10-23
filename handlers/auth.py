@@ -45,6 +45,7 @@ def is_admin_user(telegram_id: int, username: str = None, phone: str = None) -> 
 
 class AuthStates(StatesGroup):
     waiting_for_input = State()
+    waiting_for_password = State()
     waiting_for_otp = State()
 
 
@@ -105,22 +106,12 @@ async def handle_identifier_input(message: types.Message, state: FSMContext):
     # Check if input is an email address
     if "@" in raw_input and "." in raw_input:
         email = raw_input.lower()
-        sent_msg = await message.answer(f"⏳ Requesting Email OTP for <code>{email}</code>...", parse_mode="HTML")
-        otp_res = await twist_client.request_email_otp(email, device_id)
-
-        if not otp_res.get("success"):
-            await sent_msg.edit_text(
-                f"❌ Failed to request Email OTP:\n<b>{otp_res.get('error', 'Unknown error')}</b>\n\n"
-                "Please verify your email address and try again:",
-                parse_mode="HTML",
-            )
-            return
-
-        await state.update_data(identifier=email, auth_type="email", device_id=device_id)
-        await state.set_state(AuthStates.waiting_for_otp)
-        await sent_msg.edit_text(
-            f"📩 Verification code sent to <code>{email}</code>!\n\n"
-            "Please check your inbox (and spam folder) and enter the confirmation code below:",
+        await state.update_data(email=email, device_id=device_id)
+        await state.set_state(AuthStates.waiting_for_password)
+        await message.answer(
+            f"📧 Email recognized: <code>{email}</code>\n\n"
+            "🔑 Please enter your <b>Twist Account Password</b>:\n"
+            "<i>(Your message containing the password will be deleted automatically for security)</i>",
             parse_mode="HTML",
         )
         return
@@ -151,6 +142,58 @@ async def handle_identifier_input(message: types.Message, state: FSMContext):
     await sent_msg.edit_text(
         f"📩 SMS OTP sent to <code>{phone}</code>!\n\n"
         "Please enter the 4-digit confirmation code below:",
+        parse_mode="HTML",
+    )
+
+
+@router.message(StateFilter(AuthStates.waiting_for_password))
+async def handle_password_input(message: types.Message, state: FSMContext):
+    password = message.text.strip()
+    data = await state.get_data()
+    email = data.get("email")
+    device_id = data.get("device_id")
+
+    # Delete the user's password message immediately for security
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    login_msg = await message.answer(f"⏳ Logging in to Twist Music as <code>{email}</code>...", parse_mode="HTML")
+
+    res = await twist_client.login_with_email_password(email, password, device_id)
+
+    if not res.get("success"):
+        err = res.get("error", "Incorrect email or password!")
+        await login_msg.edit_text(
+            f"❌ <b>Login Failed:</b>\n{err}\n\n"
+            "Please check your password and enter it again, or send /start to restart:",
+            parse_mode="HTML",
+        )
+        return
+
+    access_token = res["access_token"]
+    refresh_token = res.get("refresh_token", "")
+    telegram_id = message.from_user.id
+    is_admin = is_admin_user(telegram_id, message.from_user.username, email)
+
+    await save_account(
+        telegram_id=telegram_id,
+        phone_number=email,
+        device_id=device_id,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        auto_claim=1 if is_admin else 0,
+        set_active=True,
+    )
+
+    await state.clear()
+    await login_msg.edit_text(
+        f"🎉 <b>Authentication Successful!</b>\n\n"
+        f"Connected Email: <code>{email}</code>\n"
+        f"Account Role: <b>{'👑 Administrator' if is_admin else '👤 Member'}</b>\n\n"
+        "Select an action from your dashboard below:",
+        reply_markup=get_dashboard_keyboard(1 if is_admin else 0, is_admin=is_admin),
         parse_mode="HTML",
     )
 
