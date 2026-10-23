@@ -33,3 +33,5 @@ unpacked_xapk/
 *.log
 achievements_dump.json
 test_api.py
+
+*.pem
