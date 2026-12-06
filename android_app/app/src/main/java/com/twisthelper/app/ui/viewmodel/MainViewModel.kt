@@ -66,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             accounts = accounts,
             activeAccount = active
         )
+        viewModelScope.launch { TwistApiClient.syncRemoteConfig() }
         if (startScreen == AppScreen.MAIN) {
             refreshAllData()
         }
