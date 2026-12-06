@@ -231,7 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val startCoins = startProf.data?.second ?: acc.coins
             val activeAcc = startProf.data?.first ?: acc
 
-            val rawAttempted = mutableListOf<Pair<QuestItem, ApiResult<TaskRunStatus>>>()
+            val rawAttempted = mutableListOf<Pair<QuestItem, TwistApiClient.ApiResult<TaskRunStatus>>>()
             for ((index, q) in pending.withIndex()) {
                 _ui.value = _ui.value.copy(
                     taskRunProgress = TaskRunProgress(
