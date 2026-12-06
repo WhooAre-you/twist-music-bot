@@ -84,7 +84,7 @@ class StreamForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, NotificationHelper.CHANNEL_STREAM)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Twist Helper • Auto Streamer")
+            .setContentTitle("Twist Quests • Auto Streamer")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openPi)

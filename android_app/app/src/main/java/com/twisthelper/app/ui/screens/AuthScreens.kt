@@ -34,7 +34,7 @@ fun LanguageScreen(onSelect: (String) -> Unit) {
     ) {
         Text("🎵", fontSize = 52.sp)
         Spacer(Modifier.height(12.dp))
-        Text("Twist Music Helper", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Twist Quests", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Spacer(Modifier.height(6.dp))
         Text(
             "اختر لغتك المفضلة • Choose your language",

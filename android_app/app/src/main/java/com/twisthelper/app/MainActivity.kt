@@ -7,18 +7,28 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.twisthelper.app.ui.screens.*
+import com.twisthelper.app.ui.theme.TwistBlueHex
 import com.twisthelper.app.ui.theme.TwistDarkBg
+import com.twisthelper.app.ui.theme.TwistEmerald
 import com.twisthelper.app.ui.theme.TwistHelperTheme
 import com.twisthelper.app.ui.viewmodel.*
 
@@ -94,6 +104,59 @@ fun TwistHelperRoot(vm: MainViewModel = viewModel()) {
                         MainTab.STREAM -> StreamScreen(ui, vm)
                         MainTab.PROFILE -> ProfileScreen(ui, vm)
                     }
+                }
+
+                // Minimized Floating Quest Progress Bar
+                val activeProg = ui.taskRunProgress
+                if (ui.isQuestModalMinimized && (activeProg != null || ui.questRunSummary != null)) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(12.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF1A1D29))
+                            .border(1.dp, TwistBlueHex, RoundedCornerShape(16.dp))
+                            .clickable { vm.expandQuestDialog() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val statusTxt = if (activeProg != null) {
+                            "⚡ ${activeProg.quest.title} (${activeProg.index}/${activeProg.total})"
+                        } else {
+                            val sum = ui.questRunSummary!!
+                            if (ar) "✅ اكتملت المهمات (+${sum.earnedCoins} كوينز)" else "✅ Quests Done (+${sum.earnedCoins} Coins)"
+                        }
+                        Text(statusTxt, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
+                        Text(
+                            if (ar) "عرض 🔼" else "Show 🔼",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (activeProg != null) Color(0xFF60A5FA) else TwistEmerald
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!ui.isQuestModalMinimized) {
+            ui.taskRunProgress?.let { prog ->
+                QuestExecutionDialog(
+                    prog = prog,
+                    isRunning = ui.isRunningQuests,
+                    ar = ar,
+                    onMinimize = { vm.minimizeQuestDialog() },
+                    onDismiss = { vm.dismissQuestDialog() }
+                )
+            }
+            if (ui.taskRunProgress == null) {
+                ui.questRunSummary?.let { summary ->
+                    QuestSummaryDialog(
+                        summary = summary,
+                        ar = ar,
+                        onDismiss = { vm.dismissQuestDialog() }
+                    )
                 }
             }
         }

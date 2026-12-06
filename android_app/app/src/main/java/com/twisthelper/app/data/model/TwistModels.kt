@@ -91,7 +91,7 @@ data class VoucherItem(
     val expiry: String
 )
 
-enum class TaskRunStatus { PENDING, RUNNING, COMPLETED, ALREADY_CLAIMED, FAILED }
+enum class TaskRunStatus { PENDING, RUNNING, COMPLETED, ALREADY_CLAIMED, FAILED, NOT_CREDITED }
 
 data class TaskRunProgress(
     val quest: QuestItem,
@@ -99,6 +99,21 @@ data class TaskRunProgress(
     val message: String = "",
     val index: Int = 0,
     val total: Int = 0
+)
+
+data class QuestResultRow(
+    val quest: QuestItem,
+    val status: TaskRunStatus,
+    val note: String
+)
+
+data class QuestRunSummary(
+    val completedCount: Int,
+    val alreadyDoneCount: Int,
+    val failedCount: Int,
+    val earnedCoins: Int,
+    val newBalance: Int,
+    val rows: List<QuestResultRow>
 )
 
 data class OtaReleaseInfo(

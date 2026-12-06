@@ -74,6 +74,7 @@ fun QuestsScreen(ui: MainUiState, vm: MainViewModel) {
         }
 
         item {
+            val pendingCount = displayed.count { !it.rewarded && !it.locked }
             Button(
                 onClick = { vm.runQuests(displayed) },
                 enabled = !ui.isRunningQuests && displayed.isNotEmpty(),
@@ -82,7 +83,8 @@ fun QuestsScreen(ui: MainUiState, vm: MainViewModel) {
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
             ) {
                 Text(
-                    if (ar) "⚡ تنفيذ المهمات (${displayed.size})" else "⚡ Run Quests (${displayed.size})",
+                    if (ar) "⚡ تنفيذ المتاح ($pendingCount / ${displayed.size})"
+                    else "⚡ Run Pending ($pendingCount / ${displayed.size})",
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -111,14 +113,16 @@ fun QuestsScreen(ui: MainUiState, vm: MainViewModel) {
             ThreeColQuestGrid(displayed, ar)
         }
     }
-
-    ui.taskRunProgress?.let { prog ->
-        QuestExecutionDialog(prog = prog, isRunning = ui.isRunningQuests, ar = ar, onDismiss = { vm.dismissQuestDialog() })
-    }
 }
 
 @Composable
-private fun QuestExecutionDialog(prog: TaskRunProgress, isRunning: Boolean, ar: Boolean, onDismiss: () -> Unit) {
+fun QuestExecutionDialog(
+    prog: TaskRunProgress,
+    isRunning: Boolean,
+    ar: Boolean,
+    onMinimize: () -> Unit,
+    onDismiss: () -> Unit
+) {
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 0.94f,
@@ -126,7 +130,7 @@ private fun QuestExecutionDialog(prog: TaskRunProgress, isRunning: Boolean, ar: 
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
         label = "scale"
     )
-    Dialog(onDismissRequest = { if (!isRunning) onDismiss() }) {
+    Dialog(onDismissRequest = { if (isRunning) onMinimize() else onDismiss() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,7 +150,7 @@ private fun QuestExecutionDialog(prog: TaskRunProgress, isRunning: Boolean, ar: 
                         when (prog.status) {
                             TaskRunStatus.COMPLETED -> TwistEmerald
                             TaskRunStatus.ALREADY_CLAIMED -> TwistGold
-                            TaskRunStatus.FAILED -> TwistRose
+                            TaskRunStatus.FAILED, TaskRunStatus.NOT_CREDITED -> TwistRose
                             else -> TwistBlueHex
                         }
                     ),
@@ -160,7 +164,7 @@ private fun QuestExecutionDialog(prog: TaskRunProgress, isRunning: Boolean, ar: 
                         when (prog.status) {
                             TaskRunStatus.COMPLETED -> "✅"
                             TaskRunStatus.ALREADY_CLAIMED -> "⏭️"
-                            TaskRunStatus.FAILED -> "❌"
+                            TaskRunStatus.FAILED, TaskRunStatus.NOT_CREDITED -> "❌"
                             else -> "⚡"
                         },
                         fontSize = 30.sp
@@ -195,7 +199,15 @@ private fun QuestExecutionDialog(prog: TaskRunProgress, isRunning: Boolean, ar: 
             )
             Text("${prog.index} / ${prog.total}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.6f))
 
-            if (!isRunning) {
+            if (isRunning) {
+                OutlinedButton(
+                    onClick = onMinimize,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(if (ar) "🔽 تصغير ومتابعة التصفح" else "🔽 Minimize & Browse", fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
+            } else {
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth(),
@@ -204,6 +216,108 @@ private fun QuestExecutionDialog(prog: TaskRunProgress, isRunning: Boolean, ar: 
                 ) {
                     Text(if (ar) "تم ✓" else "Done ✓", fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun QuestSummaryDialog(summary: QuestRunSummary, ar: Boolean, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF161822))
+                .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(24.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("🎉", fontSize = 40.sp)
+            Text(
+                if (ar) "ملخص تنفيذ المهمات" else "Quests Summary",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+
+            // Total Earned Coins Highlight
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(TwistGold.copy(alpha = 0.14f))
+                    .border(1.dp, TwistGold.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    if (ar) "إجمالي الكوينز المكتسبة" else "Total Coins Earned",
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.75f)
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TwistCoinBadge(22.dp)
+                    Text("+${summary.earnedCoins}", fontSize = 24.sp, fontWeight = FontWeight.Black, color = TwistGold)
+                }
+                Text(
+                    if (ar) "الرصيد الحالي: ${summary.newBalance} كوينز" else "New Balance: ${summary.newBalance} Coins",
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.75f)
+                )
+            }
+
+            // Counts Row
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Text("✅ ${summary.completedCount}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TwistEmerald)
+                Text("⏭️ ${summary.alreadyDoneCount}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TwistGold)
+                Text("❌ ${summary.failedCount}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TwistRose)
+            }
+
+            if (summary.rows.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(summary.rows.size) { idx ->
+                        val r = summary.rows[idx]
+                        val icon = when (r.status) {
+                            TaskRunStatus.COMPLETED -> "✅"
+                            TaskRunStatus.ALREADY_CLAIMED -> "⏭️"
+                            else -> "⚠️"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("$icon ${r.quest.title}", fontSize = 11.sp, color = Color.White, modifier = Modifier.weight(1f))
+                            Text(r.note, fontSize = 10.sp, color = Color.White.copy(alpha = 0.75f))
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    if (ar) "كل المهمات في هذه القائمة مكتملة بالفعل!" else "All quests in this list are already completed!",
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.7f),
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            ) {
+                Text(if (ar) "حسناً ✓" else "Done ✓", fontWeight = FontWeight.Bold)
             }
         }
     }

@@ -37,6 +37,8 @@ data class MainUiState(
     val historyTransactions: List<HistoryTransaction> = emptyList(),
     val vouchers: List<VoucherItem> = emptyList(),
     val taskRunProgress: TaskRunProgress? = null,
+    val questRunSummary: QuestRunSummary? = null,
+    val isQuestModalMinimized: Boolean = false,
     val isRunningQuests: Boolean = false,
     val otaRelease: OtaReleaseInfo? = null,
     val otaDownloadProgress: Int? = null
@@ -197,54 +199,152 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (quests.isEmpty()) return
 
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(isRunningQuests = true)
-            for ((index, q) in quests.withIndex()) {
+            val alreadyDone = quests.filter { it.rewarded }
+            val pending = quests.filter { !it.rewarded && !it.locked }
+
+            // Fast path: if everything is already completed, skip straight to summary in 0ms
+            if (pending.isEmpty()) {
+                _ui.value = _ui.value.copy(
+                    isRunningQuests = false,
+                    isQuestModalMinimized = false,
+                    taskRunProgress = null,
+                    questRunSummary = QuestRunSummary(
+                        completedCount = 0,
+                        alreadyDoneCount = alreadyDone.size,
+                        failedCount = 0,
+                        earnedCoins = 0,
+                        newBalance = acc.coins,
+                        rows = emptyList()
+                    )
+                )
+                return@launch
+            }
+
+            _ui.value = _ui.value.copy(
+                isRunningQuests = true,
+                isQuestModalMinimized = false,
+                questRunSummary = null
+            )
+
+            // Fetch accurate starting balance
+            val startProf = TwistApiClient.withValidSession(acc, sm) { TwistApiClient.getProfileAndBalance(it, lang) }
+            val startCoins = startProf.data?.second ?: acc.coins
+            val activeAcc = startProf.data?.first ?: acc
+
+            val rawAttempted = mutableListOf<Pair<QuestItem, ApiResult<TaskRunStatus>>>()
+            for ((index, q) in pending.withIndex()) {
                 _ui.value = _ui.value.copy(
                     taskRunProgress = TaskRunProgress(
                         quest = q,
                         status = TaskRunStatus.RUNNING,
                         message = if (lang == "ar") "جاري التنفيذ..." else "Claiming...",
                         index = index + 1,
-                        total = quests.size
+                        total = pending.size
                     )
                 )
-                if (q.rewarded) {
-                    delay(450)
-                    _ui.value = _ui.value.copy(
-                        taskRunProgress = TaskRunProgress(
-                            quest = q,
-                            status = TaskRunStatus.ALREADY_CLAIMED,
-                            message = if (lang == "ar") "تمت المطالبة بها مسبقاً" else "Already completed",
-                            index = index + 1,
-                            total = quests.size
-                        )
-                    )
-                    delay(450)
-                    continue
-                }
 
-                val res = TwistApiClient.withValidSession(acc, sm) {
+                val res = TwistApiClient.withValidSession(activeAcc, sm) {
                     TwistApiClient.completeSingleTask(q.id, it, lang)
                 }
                 val st = res.data ?: TaskRunStatus.FAILED
                 val msg = when (st) {
-                    TaskRunStatus.COMPLETED -> if (lang == "ar") "تم بنجاح! (+${q.coins})" else "Completed! (+${q.coins})"
+                    TaskRunStatus.COMPLETED -> if (lang == "ar") "تم الإرسال ✓" else "Submitted ✓"
                     TaskRunStatus.ALREADY_CLAIMED -> if (lang == "ar") "تمت المطالبة مسبقاً" else "Already claimed"
                     else -> res.error ?: (if (lang == "ar") "فشل التنفيذ" else "Failed")
                 }
                 _ui.value = _ui.value.copy(
-                    taskRunProgress = TaskRunProgress(q, st, msg, index + 1, quests.size)
+                    taskRunProgress = TaskRunProgress(q, st, msg, index + 1, pending.size)
                 )
-                delay(1200)
+                rawAttempted.add(q to res)
+                delay(450)
             }
-            _ui.value = _ui.value.copy(isRunningQuests = false)
+
+            // Re-fetch live balance and achievements to verify which quests actually credited
+            val endProf = TwistApiClient.withValidSession(activeAcc, sm) { TwistApiClient.getProfileAndBalance(it, lang) }
+            if (endProf.success && endProf.data != null) {
+                sm.saveOrUpdateAccount(endProf.data.first, setActive = false)
+            }
+            val latestAcc = sm.getActiveAccount() ?: activeAcc
+            val endCoins = latestAcc.coins
+            val achRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) }
+            val latestAch = achRes.data ?: _ui.value.achievements
+            val rewardedIds = (latestAch.oneTime + latestAch.dailyMusic + latestAch.dailyMore + latestAch.monthly)
+                .filter { it.rewarded }
+                .map { it.id }
+                .toSet()
+
+            var completedCount = 0
+            var alreadyCount = alreadyDone.size
+            var failedCount = 0
+            var creditedSum = 0
+            val rows = mutableListOf<QuestResultRow>()
+
+            for ((q, res) in rawAttempted) {
+                val st = res.data ?: TaskRunStatus.FAILED
+                when {
+                    st == TaskRunStatus.ALREADY_CLAIMED -> {
+                        alreadyCount++
+                        rows.add(QuestResultRow(q, TaskRunStatus.ALREADY_CLAIMED, if (lang == "ar") "مكتملة مسبقاً" else "Already claimed"))
+                    }
+                    st == TaskRunStatus.COMPLETED && (rewardedIds.isEmpty() || q.id in rewardedIds) -> {
+                        completedCount++
+                        creditedSum += q.coins
+                        rows.add(QuestResultRow(q, TaskRunStatus.COMPLETED, "+${q.coins}"))
+                    }
+                    st == TaskRunStatus.COMPLETED -> {
+                        // Twist returned 200 OK, but did NOT mark rewarded=true (e.g. requires real in-app stream/action)
+                        failedCount++
+                        rows.add(
+                            QuestResultRow(
+                                q,
+                                TaskRunStatus.NOT_CREDITED,
+                                if (lang == "ar") "تحتاج تنفيذ حقيقي داخل Twist" else "Needs real in-app action"
+                            )
+                        )
+                    }
+                    else -> {
+                        failedCount++
+                        rows.add(QuestResultRow(q, TaskRunStatus.FAILED, res.error ?: "Failed"))
+                    }
+                }
+            }
+
+            val actualEarned = if (endCoins > startCoins) (endCoins - startCoins) else creditedSum
+
+            _ui.value = _ui.value.copy(
+                isRunningQuests = false,
+                taskRunProgress = null,
+                accounts = sm.getAccounts(),
+                activeAccount = latestAcc,
+                achievements = latestAch,
+                questRunSummary = QuestRunSummary(
+                    completedCount = completedCount,
+                    alreadyDoneCount = alreadyCount,
+                    failedCount = failedCount,
+                    earnedCoins = actualEarned,
+                    newBalance = endCoins,
+                    rows = rows
+                )
+            )
             refreshAllData()
         }
     }
 
+    fun minimizeQuestDialog() {
+        _ui.value = _ui.value.copy(isQuestModalMinimized = true)
+    }
+
+    fun expandQuestDialog() {
+        _ui.value = _ui.value.copy(isQuestModalMinimized = false)
+    }
+
     fun dismissQuestDialog() {
         if (!_ui.value.isRunningQuests) {
-            _ui.value = _ui.value.copy(taskRunProgress = null)
+            _ui.value = _ui.value.copy(
+                taskRunProgress = null,
+                questRunSummary = null,
+                isQuestModalMinimized = false
+            )
         }
     }
 
