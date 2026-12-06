@@ -281,6 +281,9 @@ private fun CheckInsCard(checkIn: CheckInSummary, ar: Boolean) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             TwistCoinBadge(14.dp)
                             Text("${slot.coins}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            if (slot.claimed) {
+                                Text("✔", fontSize = 9.sp, color = TwistEmerald, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

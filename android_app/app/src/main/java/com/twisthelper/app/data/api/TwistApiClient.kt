@@ -350,28 +350,32 @@ object TwistApiClient {
                         when (p.optString("id")) {
                             "DAILY_CHECKIN" -> {
                                 val slotsJson = p.optJSONArray("slots") ?: JSONArray()
+                                val milestoneCoins = p.optJSONObject("milestoneToCoins")
                                 val prog = p.optInt("progress", 0)
                                 val slots = mutableListOf<CheckInSlot>()
                                 for (s in 0 until slotsJson.length()) {
                                     val sl = slotsJson.getJSONObject(s)
                                     val pos = sl.optInt("position", s + 1)
                                     val st = sl.optString("state")
+                                    val dayCoins = milestoneCoins?.optInt(pos.toString(), -1)?.takeIf { it > 0 }
+                                        ?: sl.optInt("coins", 15)
                                     slots.add(
                                         CheckInSlot(
                                             position = pos,
-                                            coins = sl.optInt("coins", 15),
+                                            coins = dayCoins,
                                             claimed = st == "CLAIMED",
                                             isCurrent = pos == prog
                                         )
                                     )
                                 }
                                 val checkinClaimedToday = slots.any { it.isCurrent && it.claimed }
+                                val todayCoins = milestoneCoins?.optInt(prog.toString(), 15) ?: 15
                                 if (dailyMore.none { it.id == "DAILY_CHECKIN" }) {
                                     dailyMore.add(
                                         QuestItem(
                                             id = "DAILY_CHECKIN",
                                             title = if (lang == "ar") "تسجيل الدخول اليومي" else "Daily Check-in",
-                                            coins = 15,
+                                            coins = todayCoins,
                                             rewarded = checkinClaimedToday,
                                             cadence = QuestCadence.CHECKIN
                                         )
@@ -381,7 +385,7 @@ object TwistApiClient {
                                     daysCheckedIn = prog,
                                     streak = p.optInt("consecutiveCount", prog),
                                     earnedCoins = p.optInt("earnedCoins", 0),
-                                    totalCoins = p.optInt("totalCoins", 1550).takeIf { it > 0 } ?: 1550,
+                                    totalCoins = p.optInt("total", p.optInt("totalCoins", 1550)).takeIf { it > 0 } ?: 1550,
                                     slots = slots
                                 )
                             }
@@ -459,9 +463,23 @@ object TwistApiClient {
                                 else -> rawCat.replace("_", " ").lowercase()
                                     .replaceFirstChar { it.uppercase() }
                             }
-                            val arr = packagesObj.optJSONArray(rawCat) ?: continue
-                            for (i in 0 until arr.length()) {
-                                result.add(parsePackageObj(arr.getJSONObject(i), catTitle))
+                            val arr = packagesObj.optJSONArray(rawCat)
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    result.add(parsePackageObj(arr.getJSONObject(i), catTitle))
+                                }
+                            } else {
+                                val nestedObj = packagesObj.optJSONObject(rawCat)
+                                if (nestedObj != null) {
+                                    val subKeys = nestedObj.keys()
+                                    while (subKeys.hasNext()) {
+                                        val subCat = subKeys.next()
+                                        val subArr = nestedObj.optJSONArray(subCat) ?: continue
+                                        for (i in 0 until subArr.length()) {
+                                            result.add(parsePackageObj(subArr.getJSONObject(i), "$catTitle • $subCat"))
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
