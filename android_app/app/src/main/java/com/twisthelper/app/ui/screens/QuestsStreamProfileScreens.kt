@@ -535,6 +535,20 @@ fun ProfileScreen(ui: MainUiState, vm: MainViewModel) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
+                    onClick = { vm.refreshAllData(forceTokenRefresh = true) },
+                    enabled = !ui.isRefreshing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = TwistBlueHex, contentColor = Color.White)
+                ) {
+                    Text(
+                        if (ui.isRefreshing) (if (ar) "⏳ جاري التحديث..." else "⏳ Refreshing...")
+                        else (if (ar) "🔄 تحديث الجلسة والبيانات فوراً" else "🔄 Refresh Session & Data Now"),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Button(
                     onClick = { vm.checkOtaManual() },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),

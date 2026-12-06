@@ -543,16 +543,23 @@ object TwistApiClient {
         }
     }
 
+    data class HistoryPageResult(
+        val transactions: List<HistoryTransaction>,
+        val vouchers: List<VoucherItem>,
+        val nextToken: String?
+    )
+
     suspend fun getHistory(
         account: AccountSession,
         lang: String = "en",
-        maxPages: Int = 10
-    ): ApiResult<Pair<List<HistoryTransaction>, List<VoucherItem>>> =
+        maxPages: Int = 3,
+        startToken: String? = null
+    ): ApiResult<HistoryPageResult> =
         withContext(Dispatchers.IO) {
             val txs = mutableListOf<HistoryTransaction>()
             val vouchers = mutableListOf<VoucherItem>()
             val seenIds = mutableSetOf<String>()
-            var nextToken: String? = null
+            var nextToken: String? = startToken
 
             for (page in 1..maxPages) {
                 try {
@@ -567,6 +574,13 @@ object TwistApiClient {
                         .build()
                     var stopPaging = false
                     client.newCall(req).execute().use { resp ->
+                        if (resp.code == 401 || resp.code == 403) {
+                            if (page == 1 && startToken == null) {
+                                return@withContext ApiResult(false, unauthorized = true, statusCode = resp.code)
+                            }
+                            stopPaging = true
+                            return@use
+                        }
                         if (!resp.isSuccessful) {
                             stopPaging = true
                             return@use
@@ -575,6 +589,7 @@ object TwistApiClient {
                         val obj = JSONObject(txt)
                         val arr = obj.optJSONArray("data") ?: JSONArray()
                         if (arr.length() == 0) {
+                            nextToken = null
                             stopPaging = true
                             return@use
                         }
@@ -602,6 +617,7 @@ object TwistApiClient {
                         }
                         val tokenFromResp = obj.optString("paginationTokens").takeIf { it.isNotBlank() && it != "null" }
                         if (tokenFromResp == null || tokenFromResp == nextToken) {
+                            nextToken = null
                             stopPaging = true
                         } else {
                             nextToken = tokenFromResp
@@ -613,34 +629,36 @@ object TwistApiClient {
                 }
             }
 
-            try {
-                val vReq = buildHeaders(account.deviceId, account.accessToken, lang)
-                    .url("${baseUrl}user/v2/loyalty/voucher-history")
-                    .get()
-                    .build()
-                client.newCall(vReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val txt = resp.body?.string().orEmpty()
-                        val arr = if (txt.trim().startsWith("[")) JSONArray(txt) else {
-                            val obj = JSONObject(txt)
-                            obj.optJSONArray("data") ?: obj.optJSONArray("vouchers") ?: JSONArray()
-                        }
-                        for (i in 0 until arr.length()) {
-                            val v = arr.getJSONObject(i)
-                            vouchers.add(
-                                VoucherItem(
-                                    title = v.optString("title", v.optString("name", "Voucher")),
-                                    code = v.optString("code", v.optString("voucherCode", "")),
-                                    expiry = v.optString("expiryDate", v.optString("validTill", "")).take(10)
+            if (startToken == null) {
+                try {
+                    val vReq = buildHeaders(account.deviceId, account.accessToken, lang)
+                        .url("${baseUrl}user/v2/loyalty/voucher-history")
+                        .get()
+                        .build()
+                    client.newCall(vReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val txt = resp.body?.string().orEmpty()
+                            val arr = if (txt.trim().startsWith("[")) JSONArray(txt) else {
+                                val obj = JSONObject(txt)
+                                obj.optJSONArray("data") ?: obj.optJSONArray("vouchers") ?: JSONArray()
+                            }
+                            for (i in 0 until arr.length()) {
+                                val v = arr.getJSONObject(i)
+                                vouchers.add(
+                                    VoucherItem(
+                                        title = v.optString("title", v.optString("name", "Voucher")),
+                                        code = v.optString("code", v.optString("voucherCode", "")),
+                                        expiry = v.optString("expiryDate", v.optString("validTill", "")).take(10)
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
 
-            ApiResult(true, data = txs to vouchers)
+            ApiResult(true, data = HistoryPageResult(txs, vouchers, nextToken))
         }
 
     private fun parseErrorMessage(raw: String, fallback: String): String {

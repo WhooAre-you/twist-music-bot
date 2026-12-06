@@ -10,6 +10,8 @@ import com.twisthelper.app.service.StreamForegroundService
 import com.twisthelper.app.updater.OtaUpdater
 import com.twisthelper.app.worker.DailyAutoClaimWorker
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,11 +32,13 @@ data class MainUiState(
     val pendingDeviceId: String = "",
     val otpCooldownSec: Int = 0,
     val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val achievements: AchievementsData = AchievementsData(),
     val redeemPackages: List<RedeemPackage> = emptyList(),
     val historyTransactions: List<HistoryTransaction> = emptyList(),
+    val historyNextToken: String? = null,
     val vouchers: List<VoucherItem> = emptyList(),
     val taskRunProgress: TaskRunProgress? = null,
     val questRunSummary: QuestRunSummary? = null,
@@ -170,26 +174,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshAllData() {
+    fun refreshAllData(forceTokenRefresh: Boolean = false) {
         val acc = sm.getActiveAccount() ?: return
         val lang = _ui.value.settings.language
         viewModelScope.launch {
-            val profRes = TwistApiClient.withValidSession(acc, sm) { TwistApiClient.getProfileAndBalance(it, lang) }
+            _ui.value = _ui.value.copy(isRefreshing = true)
+            var workingAcc = acc
+            if (forceTokenRefresh) {
+                val ref = TwistApiClient.refreshSession(acc)
+                if (ref.success && ref.data != null) {
+                    sm.saveOrUpdateAccount(ref.data, setActive = false)
+                    workingAcc = ref.data
+                }
+            }
+
+            val profRes = TwistApiClient.withValidSession(workingAcc, sm) { TwistApiClient.getProfileAndBalance(it, lang) }
             if (profRes.success && profRes.data != null) {
                 sm.saveOrUpdateAccount(profRes.data.first, setActive = false)
             }
-            val latestAcc = sm.getActiveAccount() ?: acc
-            val achRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) }
-            val pkgRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getRedeemPackages(it, lang) }
-            val histRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang) }
+            val latestAcc = sm.getActiveAccount() ?: workingAcc
 
+            val (achRes, pkgRes, histRes) = coroutineScope {
+                val a = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) } }
+                val p = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getRedeemPackages(it, lang) } }
+                val h = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang, maxPages = 3) } }
+                Triple(a.await(), p.await(), h.await())
+            }
+
+            val updatedAcc = sm.getActiveAccount() ?: latestAcc
             _ui.value = _ui.value.copy(
+                isRefreshing = false,
                 accounts = sm.getAccounts(),
-                activeAccount = sm.getActiveAccount(),
+                activeAccount = updatedAcc,
                 achievements = achRes.data ?: _ui.value.achievements,
                 redeemPackages = pkgRes.data ?: _ui.value.redeemPackages,
-                historyTransactions = histRes.data?.first ?: _ui.value.historyTransactions,
-                vouchers = histRes.data?.second ?: _ui.value.vouchers
+                historyTransactions = histRes.data?.transactions ?: _ui.value.historyTransactions,
+                historyNextToken = histRes.data?.nextToken,
+                vouchers = histRes.data?.vouchers ?: _ui.value.vouchers,
+                infoMessage = if (forceTokenRefresh) (if (lang == "ar") "تم تحديث الجلسة والبيانات ✓" else "Session & data refreshed ✓") else _ui.value.infoMessage
+            )
+        }
+    }
+
+    fun loadMoreHistory() {
+        val token = _ui.value.historyNextToken ?: return
+        val acc = sm.getActiveAccount() ?: return
+        val lang = _ui.value.settings.language
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(isRefreshing = true)
+            val res = TwistApiClient.withValidSession(acc, sm) {
+                TwistApiClient.getHistory(it, lang, maxPages = 5, startToken = token)
+            }
+            val page = res.data
+            _ui.value = _ui.value.copy(
+                isRefreshing = false,
+                historyTransactions = if (page != null) _ui.value.historyTransactions + page.transactions else _ui.value.historyTransactions,
+                historyNextToken = page?.nextToken
             )
         }
     }

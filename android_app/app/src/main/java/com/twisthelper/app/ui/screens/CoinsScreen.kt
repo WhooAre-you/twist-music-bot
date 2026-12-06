@@ -33,6 +33,7 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
     val ar = ui.settings.language == "ar"
     var subTab by remember { mutableStateOf(0) } // 0 = Earn, 1 = Redeem, 2 = History
     var historySubTab by remember { mutableStateOf(0) } // 0 = Transactions, 1 = My vouchers
+    var confirmRedeemPkg by remember { mutableStateOf<RedeemPackage?>(null) }
     val coins = ui.activeAccount?.coins ?: 0
 
     LazyColumn(
@@ -64,10 +65,14 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(Color.White.copy(alpha = 0.14f))
-                            .clickable { vm.refreshAllData() }
+                            .clickable { vm.refreshAllData(forceTokenRefresh = true) }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text("🔄", fontSize = 12.sp)
+                        if (ui.isRefreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            Text("🔄", fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -205,7 +210,7 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
                                         pkg = pkg,
                                         canAfford = coins >= pkg.coins,
                                         modifier = Modifier.weight(1f),
-                                        onClick = { vm.redeemPackage(pkg) }
+                                        onClick = { confirmRedeemPkg = pkg }
                                     )
                                 }
                                 if (rows[rIdx].size == 1) Spacer(Modifier.weight(1f))
@@ -221,11 +226,45 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
                         onSubTabChange = { historySubTab = it },
                         transactions = ui.historyTransactions,
                         vouchers = ui.vouchers,
+                        hasMore = !ui.historyNextToken.isNullOrBlank(),
+                        isRefreshing = ui.isRefreshing,
+                        onLoadMore = { vm.loadMoreHistory() },
                         ar = ar
                     )
                 }
             }
         }
+    }
+
+    confirmRedeemPkg?.let { pkg ->
+        AlertDialog(
+            onDismissRequest = { confirmRedeemPkg = null },
+            title = {
+                Text(if (ar) "تأكيد الاستبدال" else "Confirm Redeem", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    if (ar) "هل أنت متأكد من استبدال \"${pkg.title}\" مقابل ${pkg.coins} كوينز؟"
+                    else "Are you sure you want to redeem \"${pkg.title}\" for ${pkg.coins} coins?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.redeemPackage(pkg)
+                        confirmRedeemPkg = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TwistGold, contentColor = Color.Black)
+                ) {
+                    Text(if (ar) "تأكيد الشراء ✓" else "Confirm ✓", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRedeemPkg = null }) {
+                    Text(if (ar) "إلغاء" else "Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -489,6 +528,9 @@ private fun HistoryCard(
     onSubTabChange: (Int) -> Unit,
     transactions: List<HistoryTransaction>,
     vouchers: List<VoucherItem>,
+    hasMore: Boolean,
+    isRefreshing: Boolean,
+    onLoadMore: () -> Unit,
     ar: Boolean
 ) {
     Column(
@@ -544,6 +586,21 @@ private fun HistoryCard(
                         Text("${tx.coins} coins", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (tx.isSpend) TwistRose else Color.White)
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
+                }
+                if (hasMore) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onLoadMore,
+                        enabled = !isRefreshing,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(if (ar) "⬇️ تحميل معاملات أقدم" else "⬇️ Load Older Transactions", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         } else {
