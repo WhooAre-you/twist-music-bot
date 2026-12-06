@@ -1,0 +1,108 @@
+package com.twisthelper.app.data.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class AccountSession(
+    val phone: String,
+    val displayName: String = "",
+    val email: String = "",
+    val deviceId: String,
+    val accessToken: String,
+    val refreshToken: String = "",
+    val tgToken: String = "",
+    val userId: String = "",
+    val coins: Int = 0
+)
+
+@Serializable
+data class AppSettings(
+    val language: String = "ar",
+    val languageChosen: Boolean = false,
+    val autoClaimEnabled: Boolean = true,
+    val lastAutoClaimDate: String = "",
+    val streamIntervalSec: Int = 45
+)
+
+enum class QuestCadence { ONE_TIME, DAILY_MUSIC, DAILY_MORE, MONTHLY, CHECKIN }
+
+data class QuestItem(
+    val id: String,
+    val title: String,
+    val coins: Int,
+    val rewarded: Boolean,
+    val cadence: QuestCadence,
+    val activeImageUrl: String? = null,
+    val inactiveImageUrl: String? = null,
+    val locked: Boolean = false
+)
+
+data class CheckInSlot(
+    val position: Int,
+    val coins: Int,
+    val claimed: Boolean,
+    val isCurrent: Boolean
+)
+
+data class CheckInSummary(
+    val daysCheckedIn: Int = 0,
+    val streak: Int = 0,
+    val earnedCoins: Int = 0,
+    val totalCoins: Int = 1550,
+    val slots: List<CheckInSlot> = emptyList()
+)
+
+data class StreamSummary(
+    val current: Int = 0,
+    val total: Int = 250,
+    val earnedCoins: Int = 0,
+    val maxCoins: Int = 1500
+)
+
+data class AchievementsData(
+    val oneTime: List<QuestItem> = emptyList(),
+    val dailyMusic: List<QuestItem> = emptyList(),
+    val dailyMore: List<QuestItem> = emptyList(),
+    val monthly: List<QuestItem> = emptyList(),
+    val checkIn: CheckInSummary = CheckInSummary(),
+    val stream: StreamSummary = StreamSummary()
+)
+
+data class RedeemPackage(
+    val id: String,
+    val category: String,
+    val title: String,
+    val brand: String,
+    val coins: Int,
+    val imageUrl: String? = null
+)
+
+data class HistoryTransaction(
+    val title: String,
+    val coins: Int,
+    val gainedOn: String,
+    val validTill: String,
+    val isSpend: Boolean = false
+)
+
+data class VoucherItem(
+    val title: String,
+    val code: String,
+    val expiry: String
+)
+
+enum class TaskRunStatus { PENDING, RUNNING, COMPLETED, ALREADY_CLAIMED, FAILED }
+
+data class TaskRunProgress(
+    val quest: QuestItem,
+    val status: TaskRunStatus,
+    val message: String = "",
+    val index: Int = 0,
+    val total: Int = 0
+)
+
+data class OtaReleaseInfo(
+    val versionName: String,
+    val downloadUrl: String,
+    val releaseNotes: String
+)

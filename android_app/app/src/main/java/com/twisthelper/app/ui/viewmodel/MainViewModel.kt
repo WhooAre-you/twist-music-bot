@@ -1,0 +1,350 @@
+package com.twisthelper.app.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.twisthelper.app.data.api.TwistApiClient
+import com.twisthelper.app.data.local.SessionManager
+import com.twisthelper.app.data.model.*
+import com.twisthelper.app.service.StreamForegroundService
+import com.twisthelper.app.updater.OtaUpdater
+import com.twisthelper.app.worker.DailyAutoClaimWorker
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class AppScreen { LANGUAGE, LOGIN, OTP, MAIN }
+enum class MainTab { COINS, QUESTS, STREAM, PROFILE }
+
+data class MainUiState(
+    val screen: AppScreen = AppScreen.LANGUAGE,
+    val tab: MainTab = MainTab.COINS,
+    val settings: AppSettings = AppSettings(),
+    val accounts: List<AccountSession> = emptyList(),
+    val activeAccount: AccountSession? = null,
+    val phoneInput: String = "",
+    val otpCodeInput: String = "",
+    val pendingDeviceId: String = "",
+    val otpCooldownSec: Int = 0,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val achievements: AchievementsData = AchievementsData(),
+    val redeemPackages: List<RedeemPackage> = emptyList(),
+    val historyTransactions: List<HistoryTransaction> = emptyList(),
+    val vouchers: List<VoucherItem> = emptyList(),
+    val taskRunProgress: TaskRunProgress? = null,
+    val isRunningQuests: Boolean = false,
+    val otaRelease: OtaReleaseInfo? = null,
+    val otaDownloadProgress: Int? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val sm = SessionManager(application)
+    private val _ui = MutableStateFlow(MainUiState())
+    val ui = _ui.asStateFlow()
+
+    private var otpTimerJob: Job? = null
+
+    init {
+        val settings = sm.getSettings()
+        val accounts = sm.getAccounts()
+        val active = sm.getActiveAccount()
+        val startScreen = when {
+            !settings.languageChosen -> AppScreen.LANGUAGE
+            active == null -> AppScreen.LOGIN
+            else -> AppScreen.MAIN
+        }
+        _ui.value = _ui.value.copy(
+            screen = startScreen,
+            settings = settings,
+            accounts = accounts,
+            activeAccount = active
+        )
+        if (startScreen == AppScreen.MAIN) {
+            refreshAllData()
+        }
+        checkOtaSilently()
+    }
+
+    fun chooseLanguage(lang: String) {
+        val updated = sm.updateSettings { it.copy(language = lang, languageChosen = true) }
+        val nextScreen = if (_ui.value.activeAccount != null) AppScreen.MAIN else AppScreen.LOGIN
+        _ui.value = _ui.value.copy(settings = updated, screen = nextScreen)
+    }
+
+    fun toggleLanguage() {
+        val nextLang = if (_ui.value.settings.language == "ar") "en" else "ar"
+        val updated = sm.updateSettings { it.copy(language = nextLang, languageChosen = true) }
+        _ui.value = _ui.value.copy(settings = updated)
+        refreshAllData()
+    }
+
+    fun setTab(tab: MainTab) {
+        _ui.value = _ui.value.copy(tab = tab)
+    }
+
+    fun updatePhoneInput(phone: String) {
+        _ui.value = _ui.value.copy(phoneInput = phone, errorMessage = null)
+    }
+
+    fun updateOtpInput(code: String) {
+        _ui.value = _ui.value.copy(otpCodeInput = code, errorMessage = null)
+    }
+
+    fun requestOtp(isResend: Boolean = false) {
+        val raw = _ui.value.phoneInput
+        val normalized = TwistApiClient.normalizePhone(raw)
+        val lang = _ui.value.settings.language
+        if (!(normalized.startsWith("201") && normalized.length == 12)) {
+            _ui.value = _ui.value.copy(
+                errorMessage = if (lang == "ar") "يرجى إدخال رقم مصري صحيح (01XXXXXXXXX)" else "Enter a valid Egyptian number (01XXXXXXXXX)"
+            )
+            return
+        }
+        val devId = if (isResend && _ui.value.pendingDeviceId.isNotBlank()) {
+            _ui.value.pendingDeviceId
+        } else {
+            UUID.randomUUID().toString().replace("-", "").take(16)
+        }
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(isLoading = true, errorMessage = null)
+            val res = TwistApiClient.requestOtp(normalized, devId, lang)
+            if (res.success) {
+                _ui.value = _ui.value.copy(
+                    isLoading = false,
+                    screen = AppScreen.OTP,
+                    pendingDeviceId = devId,
+                    phoneInput = normalized,
+                    otpCodeInput = ""
+                )
+                startOtpCooldown()
+            } else {
+                _ui.value = _ui.value.copy(isLoading = false, errorMessage = res.error ?: "OTP failed")
+            }
+        }
+    }
+
+    private fun startOtpCooldown() {
+        otpTimerJob?.cancel()
+        otpTimerJob = viewModelScope.launch {
+            for (sec in 60 downTo 0) {
+                _ui.value = _ui.value.copy(otpCooldownSec = sec)
+                if (sec > 0) delay(1000)
+            }
+        }
+    }
+
+    fun verifyOtp() {
+        val code = _ui.value.otpCodeInput.trim()
+        val lang = _ui.value.settings.language
+        if (code.length < 4) {
+            _ui.value = _ui.value.copy(
+                errorMessage = if (lang == "ar") "أدخل رمز التحقق بشكل صحيح" else "Enter valid OTP code"
+            )
+            return
+        }
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(isLoading = true, errorMessage = null)
+            val res = TwistApiClient.verifyOtp(_ui.value.phoneInput, code, _ui.value.pendingDeviceId, lang)
+            if (res.success && res.data != null) {
+                sm.saveOrUpdateAccount(res.data, setActive = true)
+                otpTimerJob?.cancel()
+                _ui.value = _ui.value.copy(
+                    isLoading = false,
+                    screen = AppScreen.MAIN,
+                    tab = MainTab.COINS,
+                    accounts = sm.getAccounts(),
+                    activeAccount = sm.getActiveAccount()
+                )
+                refreshAllData()
+            } else {
+                _ui.value = _ui.value.copy(isLoading = false, errorMessage = res.error ?: "Verification failed")
+            }
+        }
+    }
+
+    fun refreshAllData() {
+        val acc = sm.getActiveAccount() ?: return
+        val lang = _ui.value.settings.language
+        viewModelScope.launch {
+            val profRes = TwistApiClient.withValidSession(acc, sm) { TwistApiClient.getProfileAndBalance(it, lang) }
+            if (profRes.success && profRes.data != null) {
+                sm.saveOrUpdateAccount(profRes.data.first, setActive = false)
+            }
+            val latestAcc = sm.getActiveAccount() ?: acc
+            val achRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) }
+            val pkgRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getRedeemPackages(it, lang) }
+            val histRes = TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang) }
+
+            _ui.value = _ui.value.copy(
+                accounts = sm.getAccounts(),
+                activeAccount = sm.getActiveAccount(),
+                achievements = achRes.data ?: _ui.value.achievements,
+                redeemPackages = pkgRes.data ?: _ui.value.redeemPackages,
+                historyTransactions = histRes.data?.first ?: _ui.value.historyTransactions,
+                vouchers = histRes.data?.second ?: _ui.value.vouchers
+            )
+        }
+    }
+
+    fun runQuests(quests: List<QuestItem>) {
+        val acc = sm.getActiveAccount() ?: return
+        val lang = _ui.value.settings.language
+        if (quests.isEmpty()) return
+
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(isRunningQuests = true)
+            for ((index, q) in quests.withIndex()) {
+                _ui.value = _ui.value.copy(
+                    taskRunProgress = TaskRunProgress(
+                        quest = q,
+                        status = TaskRunStatus.RUNNING,
+                        message = if (lang == "ar") "جاري التنفيذ..." else "Claiming...",
+                        index = index + 1,
+                        total = quests.size
+                    )
+                )
+                if (q.rewarded) {
+                    delay(450)
+                    _ui.value = _ui.value.copy(
+                        taskRunProgress = TaskRunProgress(
+                            quest = q,
+                            status = TaskRunStatus.ALREADY_CLAIMED,
+                            message = if (lang == "ar") "تمت المطالبة بها مسبقاً" else "Already completed",
+                            index = index + 1,
+                            total = quests.size
+                        )
+                    )
+                    delay(450)
+                    continue
+                }
+
+                val res = TwistApiClient.withValidSession(acc, sm) {
+                    TwistApiClient.completeSingleTask(q.id, it, lang)
+                }
+                val st = res.data ?: TaskRunStatus.FAILED
+                val msg = when (st) {
+                    TaskRunStatus.COMPLETED -> if (lang == "ar") "تم بنجاح! (+${q.coins})" else "Completed! (+${q.coins})"
+                    TaskRunStatus.ALREADY_CLAIMED -> if (lang == "ar") "تمت المطالبة مسبقاً" else "Already claimed"
+                    else -> res.error ?: (if (lang == "ar") "فشل التنفيذ" else "Failed")
+                }
+                _ui.value = _ui.value.copy(
+                    taskRunProgress = TaskRunProgress(q, st, msg, index + 1, quests.size)
+                )
+                delay(1200)
+            }
+            _ui.value = _ui.value.copy(isRunningQuests = false)
+            refreshAllData()
+        }
+    }
+
+    fun dismissQuestDialog() {
+        if (!_ui.value.isRunningQuests) {
+            _ui.value = _ui.value.copy(taskRunProgress = null)
+        }
+    }
+
+    fun redeemPackage(pkg: RedeemPackage) {
+        val acc = sm.getActiveAccount() ?: return
+        val lang = _ui.value.settings.language
+        viewModelScope.launch {
+            val res = TwistApiClient.withValidSession(acc, sm) {
+                TwistApiClient.redeemPackage(pkg.id, it, lang)
+            }
+            _ui.value = _ui.value.copy(
+                infoMessage = if (res.success) (if (lang == "ar") "تم الاستبدال بنجاح!" else "Redeemed!") else res.error
+            )
+            refreshAllData()
+        }
+    }
+
+    fun setStreamInterval(sec: Int) {
+        val updated = sm.updateSettings { it.copy(streamIntervalSec = sec) }
+        _ui.value = _ui.value.copy(settings = updated)
+    }
+
+    fun startStreaming(target: Int = 250) {
+        StreamForegroundService.start(getApplication(), target, _ui.value.settings.streamIntervalSec)
+    }
+
+    fun stopStreaming() {
+        StreamForegroundService.stop(getApplication())
+    }
+
+    fun toggleAutoClaim5Am() {
+        val updated = sm.updateSettings { it.copy(autoClaimEnabled = !it.autoClaimEnabled) }
+        _ui.value = _ui.value.copy(settings = updated)
+        DailyAutoClaimWorker.scheduleNext5Am(getApplication())
+    }
+
+    fun switchAccount(phone: String) {
+        sm.switchActiveAccount(phone)
+        _ui.value = _ui.value.copy(
+            accounts = sm.getAccounts(),
+            activeAccount = sm.getActiveAccount()
+        )
+        refreshAllData()
+    }
+
+    fun startAddAccount() {
+        _ui.value = _ui.value.copy(screen = AppScreen.LOGIN, phoneInput = "", otpCodeInput = "", errorMessage = null)
+    }
+
+    fun logoutCurrentAccount() {
+        val active = _ui.value.activeAccount ?: return
+        sm.removeAccount(active.phone)
+        val next = sm.getActiveAccount()
+        _ui.value = _ui.value.copy(
+            accounts = sm.getAccounts(),
+            activeAccount = next,
+            screen = if (next == null) AppScreen.LOGIN else AppScreen.MAIN
+        )
+        if (next != null) refreshAllData()
+    }
+
+    fun checkOtaSilently() {
+        viewModelScope.launch {
+            val rel = OtaUpdater.checkForUpdate()
+            if (rel != null) {
+                _ui.value = _ui.value.copy(otaRelease = rel)
+            }
+        }
+    }
+
+    fun checkOtaManual() {
+        val lang = _ui.value.settings.language
+        viewModelScope.launch {
+            val rel = OtaUpdater.checkForUpdate()
+            if (rel != null) {
+                _ui.value = _ui.value.copy(otaRelease = rel)
+            } else {
+                _ui.value = _ui.value.copy(
+                    infoMessage = if (lang == "ar") "أنت تستخدم أحدث إصدار بالفعل" else "You are already on the latest version"
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallOta() {
+        val rel = _ui.value.otaRelease ?: return
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(otaDownloadProgress = 0)
+            OtaUpdater.downloadAndInstall(getApplication(), rel.downloadUrl) { pct ->
+                _ui.value = _ui.value.copy(otaDownloadProgress = pct)
+            }
+            _ui.value = _ui.value.copy(otaDownloadProgress = null, otaRelease = null)
+        }
+    }
+
+    fun dismissOta() {
+        _ui.value = _ui.value.copy(otaRelease = null)
+    }
+
+    fun clearInfoMessage() {
+        _ui.value = _ui.value.copy(infoMessage = null)
+    }
+}
