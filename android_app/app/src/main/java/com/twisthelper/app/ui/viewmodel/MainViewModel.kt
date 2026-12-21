@@ -35,11 +35,15 @@ data class MainUiState(
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
+    val apiWarning: String? = null,
     val achievements: AchievementsData = AchievementsData(),
     val redeemPackages: List<RedeemPackage> = emptyList(),
     val historyTransactions: List<HistoryTransaction> = emptyList(),
     val historyNextToken: String? = null,
     val vouchers: List<VoucherItem> = emptyList(),
+    val monthlyUnits: MonthlyUnitsSummary = MonthlyUnitsSummary(),
+    val isRedeeming: Boolean = false,
+    val lastRedeemedVoucher: RedeemResult? = null,
     val taskRunProgress: TaskRunProgress? = null,
     val questRunSummary: QuestRunSummary? = null,
     val isQuestModalMinimized: Boolean = false,
@@ -68,9 +72,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             screen = startScreen,
             settings = settings,
             accounts = accounts,
-            activeAccount = active
+            activeAccount = active,
+            monthlyUnits = MonthlyUnitsSummary(limitUnits = settings.monthlyUnitsLimit)
         )
-        viewModelScope.launch { TwistApiClient.syncRemoteConfig() }
+        viewModelScope.launch {
+            TwistApiClient.syncRemoteConfig()
+            TwistApiClient.apiNotice?.let { notice ->
+                _ui.value = _ui.value.copy(apiWarning = notice)
+            }
+        }
         if (startScreen == AppScreen.MAIN) {
             refreshAllData()
         }
@@ -189,7 +199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val profRes = TwistApiClient.withValidSession(workingAcc, sm) { TwistApiClient.getProfileAndBalance(it, lang) }
-            if (profRes.success && profRes.data != null) {
+            if (profRes.data != null) {
                 sm.saveOrUpdateAccount(profRes.data.first, setActive = false)
             }
             val latestAcc = sm.getActiveAccount() ?: workingAcc
@@ -197,8 +207,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val (achRes, pkgRes, histRes) = coroutineScope {
                 val a = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) } }
                 val p = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getRedeemPackages(it, lang) } }
-                val h = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang, maxPages = 3) } }
+                val h = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang, maxPages = 5) } }
                 Triple(a.await(), p.await(), h.await())
+            }
+
+            val txs = histRes.data?.transactions ?: _ui.value.historyTransactions
+            val unitsSummary = computeMonthlyUnits(txs, _ui.value.settings.monthlyUnitsLimit, lang)
+            val warning = TwistApiClient.apiNotice ?: if (!profRes.success) {
+                if (lang == "ar") {
+                    "⚠️ تعذر تحديث الرصيد (${profRes.error ?: "HTTP ${profRes.statusCode}"}) — قد يحتاج الـ API لتحديث"
+                } else {
+                    "⚠️ Could not sync balance (${profRes.error ?: "HTTP ${profRes.statusCode}"}) — API may need update"
+                }
+            } else {
+                null
             }
 
             val updatedAcc = sm.getActiveAccount() ?: latestAcc
@@ -206,11 +228,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isRefreshing = false,
                 accounts = sm.getAccounts(),
                 activeAccount = updatedAcc,
+                apiWarning = warning,
                 achievements = achRes.data ?: _ui.value.achievements,
                 redeemPackages = pkgRes.data ?: _ui.value.redeemPackages,
-                historyTransactions = histRes.data?.transactions ?: _ui.value.historyTransactions,
+                historyTransactions = txs,
                 historyNextToken = histRes.data?.nextToken,
                 vouchers = histRes.data?.vouchers ?: _ui.value.vouchers,
+                monthlyUnits = unitsSummary,
                 infoMessage = if (forceTokenRefresh) (if (lang == "ar") "تم تحديث الجلسة والبيانات ✓" else "Session & data refreshed ✓") else _ui.value.infoMessage
             )
         }
@@ -226,10 +250,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 TwistApiClient.getHistory(it, lang, maxPages = 5, startToken = token)
             }
             val page = res.data
+            val combinedTxs = if (page != null) _ui.value.historyTransactions + page.transactions else _ui.value.historyTransactions
             _ui.value = _ui.value.copy(
                 isRefreshing = false,
-                historyTransactions = if (page != null) _ui.value.historyTransactions + page.transactions else _ui.value.historyTransactions,
-                historyNextToken = page?.nextToken
+                historyTransactions = combinedTxs,
+                historyNextToken = page?.nextToken,
+                monthlyUnits = computeMonthlyUnits(combinedTxs, _ui.value.settings.monthlyUnitsLimit, lang)
             )
         }
     }
@@ -392,14 +418,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun redeemPackage(pkg: RedeemPackage) {
         val acc = sm.getActiveAccount() ?: return
         val lang = _ui.value.settings.language
+        if (_ui.value.isRedeeming) return
         viewModelScope.launch {
+            _ui.value = _ui.value.copy(isRedeeming = true)
             val res = TwistApiClient.withValidSession(acc, sm) {
                 TwistApiClient.redeemPackage(pkg.id, it, lang)
             }
+            val data = res.data
             _ui.value = _ui.value.copy(
-                infoMessage = if (res.success) (if (lang == "ar") "تم الاستبدال بنجاح!" else "Redeemed!") else res.error
+                isRedeeming = false,
+                lastRedeemedVoucher = if (res.success && data?.voucherCode != null) data.copy(voucherTitle = data.voucherTitle ?: pkg.title) else null,
+                infoMessage = if (res.success) (data?.message ?: if (lang == "ar") "تم الاستبدال بنجاح!" else "Redeemed!") else res.error
             )
             refreshAllData()
+        }
+    }
+
+    fun dismissRedeemedVoucher() {
+        _ui.value = _ui.value.copy(lastRedeemedVoucher = null)
+    }
+
+    fun updateMonthlyUnitsLimit(newLimit: Int) {
+        val clamped = newLimit.coerceIn(100, 100000)
+        val updated = sm.updateSettings { it.copy(monthlyUnitsLimit = clamped) }
+        val lang = updated.language
+        _ui.value = _ui.value.copy(
+            settings = updated,
+            monthlyUnits = computeMonthlyUnits(_ui.value.historyTransactions, clamped, lang)
+        )
+    }
+
+    companion object {
+        private val UNITS_REGEX = Regex("""(\d+)\s*(?:units?|وحد(?:ة|ات))""", RegexOption.IGNORE_CASE)
+
+        fun extractEtisalatUnits(title: String): Int {
+            val match = UNITS_REGEX.find(title)
+            if (match != null) {
+                return match.groupValues[1].toIntOrNull() ?: 0
+            }
+            return 0
+        }
+
+        fun computeMonthlyUnits(
+            transactions: List<HistoryTransaction>,
+            limitUnits: Int,
+            lang: String,
+            nowMillis: Long = System.currentTimeMillis()
+        ): MonthlyUnitsSummary {
+            val calNow = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }
+            val curYear = calNow.get(java.util.Calendar.YEAR)
+            val curMonth = calNow.get(java.util.Calendar.MONTH)
+            val monthFmt = java.text.SimpleDateFormat("MMMM yyyy", if (lang == "ar") java.util.Locale("ar") else java.util.Locale.ENGLISH)
+            val monthLabel = monthFmt.format(java.util.Date(nowMillis))
+
+            var used = 0
+            var count = 0
+            val calTx = java.util.Calendar.getInstance()
+            for (tx in transactions) {
+                if (!tx.isSpend) continue
+                val units = extractEtisalatUnits(tx.title)
+                if (units <= 0) continue
+                if (tx.dateMillis > 0L) {
+                    calTx.timeInMillis = tx.dateMillis
+                    if (calTx.get(java.util.Calendar.YEAR) == curYear && calTx.get(java.util.Calendar.MONTH) == curMonth) {
+                        used += units
+                        count++
+                    }
+                }
+            }
+            return MonthlyUnitsSummary(
+                usedUnits = used,
+                limitUnits = limitUnits,
+                monthLabel = monthLabel,
+                redemptionCount = count
+            )
         }
     }
 

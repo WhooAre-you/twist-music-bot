@@ -1,6 +1,8 @@
 package com.twisthelper.app
 
 import com.twisthelper.app.data.api.TwistApiClient
+import com.twisthelper.app.data.model.HistoryTransaction
+import com.twisthelper.app.ui.viewmodel.MainViewModel
 import com.twisthelper.app.updater.OtaUpdater
 import org.junit.Assert.*
 import org.junit.Test
@@ -20,5 +22,29 @@ class TwistUtilsTest {
         assertTrue(OtaUpdater.isNewerVersion("1.0.1", "1.0.0"))
         assertFalse(OtaUpdater.isNewerVersion("1.0.0", "1.0.0"))
         assertFalse(OtaUpdater.isNewerVersion("0.9.9", "1.0.0"))
+    }
+
+    @Test
+    fun extractEtisalatUnits_parsesUnitsCorrectly() {
+        assertEquals(500, MainViewModel.extractEtisalatUnits("500 Units"))
+        assertEquals(1000, MainViewModel.extractEtisalatUnits("Etisalat 1000 Unit"))
+        assertEquals(250, MainViewModel.extractEtisalatUnits("250 وحدة"))
+        assertEquals(0, MainViewModel.extractEtisalatUnits("Talabat 50 EGP Voucher"))
+    }
+
+    @Test
+    fun computeMonthlyUnits_sumsOnlyCurrentMonthSpends() {
+        val now = 1766300000000L // Dec 2025
+        val lastMonth = now - 35L * 24L * 3600L * 1000L
+        val txs = listOf(
+            HistoryTransaction("500 Units", 500, "21/12/2025", "", isSpend = true, dateMillis = now),
+            HistoryTransaction("250 Units", 250, "20/12/2025", "", isSpend = true, dateMillis = now),
+            HistoryTransaction("500 Units", 500, "15/11/2025", "", isSpend = true, dateMillis = lastMonth),
+            HistoryTransaction("Daily Check-in", 50, "21/12/2025", "", isSpend = false, dateMillis = now)
+        )
+        val summary = MainViewModel.computeMonthlyUnits(txs, 2000, "en", nowMillis = now)
+        assertEquals(750, summary.usedUnits)
+        assertEquals(1250, summary.remainingUnits)
+        assertEquals(2, summary.redemptionCount)
     }
 }

@@ -17,6 +17,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,9 +33,11 @@ import com.twisthelper.app.ui.viewmodel.MainViewModel
 @Composable
 fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
     val ar = ui.settings.language == "ar"
+    val clipboard = LocalClipboardManager.current
     var subTab by remember { mutableStateOf(0) } // 0 = Earn, 1 = Redeem, 2 = History
     var historySubTab by remember { mutableStateOf(0) } // 0 = Transactions, 1 = My vouchers
     var confirmRedeemPkg by remember { mutableStateOf<RedeemPackage?>(null) }
+    var showEditLimitDialog by remember { mutableStateOf(false) }
     val coins = ui.activeAccount?.coins ?: 0
 
     LazyColumn(
@@ -78,6 +82,24 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
             }
         }
 
+        // API Warning Banner (if balance/API failed or remote_config has a notice)
+        ui.apiWarning?.let { warn ->
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(TwistRose.copy(alpha = 0.18f))
+                        .border(1.dp, TwistRose.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(warn, fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
         // Balance Card (Exact Twist Replica)
         item {
             Column(
@@ -116,6 +138,15 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
                     color = Color.White.copy(alpha = 0.7f)
                 )
             }
+        }
+
+        // Monthly Etisalat Units Limit Tracker
+        item {
+            MonthlyUnitsCard(
+                summary = ui.monthlyUnits,
+                ar = ar,
+                onEditLimit = { showEditLimitDialog = true }
+            )
         }
 
         // 3 White Pill Tabs: Earn | Redeem | History
@@ -229,6 +260,7 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
                         hasMore = !ui.historyNextToken.isNullOrBlank(),
                         isRefreshing = ui.isRefreshing,
                         onLoadMore = { vm.loadMoreHistory() },
+                        onCopyCode = { code -> clipboard.setText(AnnotatedString(code)) },
                         ar = ar
                     )
                 }
@@ -238,7 +270,7 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
 
     confirmRedeemPkg?.let { pkg ->
         AlertDialog(
-            onDismissRequest = { confirmRedeemPkg = null },
+            onDismissRequest = { if (!ui.isRedeeming) confirmRedeemPkg = null },
             title = {
                 Text(if (ar) "تأكيد الاستبدال" else "Confirm Redeem", fontWeight = FontWeight.Bold)
             },
@@ -254,6 +286,7 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
                         vm.redeemPackage(pkg)
                         confirmRedeemPkg = null
                     },
+                    enabled = !ui.isRedeeming,
                     colors = ButtonDefaults.buttonColors(containerColor = TwistGold, contentColor = Color.Black)
                 ) {
                     Text(if (ar) "تأكيد الشراء ✓" else "Confirm ✓", fontWeight = FontWeight.Bold)
@@ -261,6 +294,94 @@ fun CoinsScreen(ui: MainUiState, vm: MainViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { confirmRedeemPkg = null }) {
+                    Text(if (ar) "إلغاء" else "Cancel")
+                }
+            }
+        )
+    }
+
+    ui.lastRedeemedVoucher?.let { res ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissRedeemedVoucher() },
+            title = {
+                Text(res.voucherTitle ?: (if (ar) "تم استبدال القسيمة 🎉" else "Voucher Redeemed 🎉"), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(res.message, fontSize = 13.sp)
+                    res.voucherCode?.let { code ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF22242C))
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(code, fontSize = 16.sp, fontWeight = FontWeight.Black, color = TwistGold)
+                        }
+                    }
+                    res.voucherExpiry?.let { exp ->
+                        Text("${if (ar) "صالح حتى" else "Valid till"}: $exp", fontSize = 11.sp, color = Color.Gray)
+                    }
+                }
+            },
+            confirmButton = {
+                res.voucherCode?.let { code ->
+                    Button(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(code))
+                            vm.dismissRedeemedVoucher()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = TwistGold, contentColor = Color.Black)
+                    ) {
+                        Text(if (ar) "📋 نسخ الكود" else "📋 Copy Code", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissRedeemedVoucher() }) {
+                    Text(if (ar) "إغلاق" else "Close")
+                }
+            }
+        )
+    }
+
+    if (showEditLimitDialog) {
+        var limitInput by remember { mutableStateOf(ui.settings.monthlyUnitsLimit.toString()) }
+        AlertDialog(
+            onDismissRequest = { showEditLimitDialog = false },
+            title = {
+                Text(if (ar) "تعديل الحد الشهري للـ Units" else "Edit Monthly Units Limit", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (ar) "الحد الافتراضي في اتصالات هو 2000 Unit شهرياً:"
+                        else "Default Etisalat monthly limit is 2000 Units:",
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = limitInput,
+                        onValueChange = { limitInput = it.filter { ch -> ch.isDigit() } },
+                        singleLine = true,
+                        label = { Text(if (ar) "الحد الشهري" else "Monthly Limit") }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        limitInput.toIntOrNull()?.let { vm.updateMonthlyUnitsLimit(it) }
+                        showEditLimitDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TwistGold, contentColor = Color.Black)
+                ) {
+                    Text(if (ar) "حفظ ✓" else "Save ✓", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditLimitDialog = false }) {
                     Text(if (ar) "إلغاء" else "Cancel")
                 }
             }
@@ -531,6 +652,7 @@ private fun HistoryCard(
     hasMore: Boolean,
     isRefreshing: Boolean,
     onLoadMore: () -> Unit,
+    onCopyCode: (String) -> Unit,
     ar: Boolean
 ) {
     Column(
@@ -576,7 +698,12 @@ private fun HistoryCard(
                             Column {
                                 Text(tx.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 if (tx.gainedOn.isNotBlank()) {
-                                    Text("${if (ar) "تم الكسب في" else "Gained on"} ${tx.gainedOn}", fontSize = 10.sp, color = Color.White.copy(alpha = 0.55f))
+                                    val datePrefix = if (tx.isSpend) {
+                                        if (ar) "تم الاستبدال في" else "Spent on"
+                                    } else {
+                                        if (ar) "تم الكسب في" else "Gained on"
+                                    }
+                                    Text("$datePrefix ${tx.gainedOn}", fontSize = 10.sp, color = Color.White.copy(alpha = 0.55f))
                                 }
                                 if (tx.validTill.isNotBlank()) {
                                     Text("${if (ar) "صالح حتى" else "Valid till"} ${tx.validTill}", fontSize = 10.sp, color = Color.White.copy(alpha = 0.55f))
@@ -621,15 +748,117 @@ private fun HistoryCard(
                 }
             } else {
                 vouchers.forEach { v ->
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(v.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Text("Code: ${v.code}", fontSize = 11.sp, color = TwistGold)
+                            if (v.code.isNotBlank()) {
+                                Text("Code: ${v.code}", fontSize = 11.sp, color = TwistGold, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (v.expiry.isNotBlank()) {
+                                Text("${if (ar) "صالح حتى" else "Expires"}: ${v.expiry}", fontSize = 10.sp, color = Color.White.copy(alpha = 0.6f))
+                            }
                         }
-                        Text(v.expiry, fontSize = 10.sp, color = Color.White.copy(alpha = 0.6f))
+                        if (v.code.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(TwistGold.copy(alpha = 0.16f))
+                                    .clickable { onCopyCode(v.code) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(if (ar) "📋 نسخ" else "📋 Copy", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TwistGold)
+                            }
+                        }
                     }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyUnitsCard(
+    summary: MonthlyUnitsSummary,
+    ar: Boolean,
+    onEditLimit: () -> Unit
+) {
+    val barColor = when {
+        summary.progress >= 1f -> TwistRose
+        summary.progress >= 0.8f -> TwistGold
+        else -> TwistEmerald
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(TwistCardBg)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    if (ar) "📶 حد سحب اتصالات الشهري" else "📶 Monthly Etisalat Units",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                if (summary.monthLabel.isNotBlank()) {
+                    Text(summary.monthLabel, fontSize = 10.sp, color = Color.White.copy(alpha = 0.55f))
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .clickable { onEditLimit() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    if (ar) "⚙️ الحد: ${summary.limitUnits}" else "⚙️ Limit: ${summary.limitUnits}",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { summary.progress },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
+            color = barColor,
+            trackColor = Color.White.copy(alpha = 0.16f)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (ar) "المسحوب: ${summary.usedUnits} / ${summary.limitUnits} Unit"
+                else "Used: ${summary.usedUnits} / ${summary.limitUnits} Units",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.85f)
+            )
+            Text(
+                if (ar) "المتبقي: ${summary.remainingUnits} Unit"
+                else "Left: ${summary.remainingUnits} Units",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = barColor
+            )
         }
     }
 }

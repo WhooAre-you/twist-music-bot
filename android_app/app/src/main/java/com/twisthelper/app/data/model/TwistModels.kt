@@ -21,7 +21,8 @@ data class AppSettings(
     val languageChosen: Boolean = false,
     val autoClaimEnabled: Boolean = true,
     val lastAutoClaimDate: String = "",
-    val streamIntervalSec: Int = 45
+    val streamIntervalSec: Int = 45,
+    val monthlyUnitsLimit: Int = 2000
 )
 
 enum class QuestCadence { ONE_TIME, DAILY_MUSIC, DAILY_MORE, MONTHLY, CHECKIN }
@@ -77,13 +78,31 @@ data class RedeemPackage(
     val imageUrl: String? = null
 )
 
+data class RedeemResult(
+    val message: String,
+    val voucherCode: String? = null,
+    val voucherTitle: String? = null,
+    val voucherExpiry: String? = null
+)
+
 data class HistoryTransaction(
     val title: String,
     val coins: Int,
     val gainedOn: String,
     val validTill: String,
-    val isSpend: Boolean = false
+    val isSpend: Boolean = false,
+    val dateMillis: Long = 0L
 )
+
+data class MonthlyUnitsSummary(
+    val usedUnits: Int = 0,
+    val limitUnits: Int = 2000,
+    val monthLabel: String = "",
+    val redemptionCount: Int = 0
+) {
+    val remainingUnits: Int get() = (limitUnits - usedUnits).coerceAtLeast(0)
+    val progress: Float get() = if (limitUnits > 0) (usedUnits.toFloat() / limitUnits.toFloat()).coerceIn(0f, 1f) else 0f
+}
 
 data class VoucherItem(
     val title: String,

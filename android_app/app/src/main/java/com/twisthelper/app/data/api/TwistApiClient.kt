@@ -22,9 +22,15 @@ object TwistApiClient {
     @Volatile
     private var baseUrl = "https://api.twistmena.com/music/"
     @Volatile
-    private var appVersion = "11.5.1"
+    private var appVersion = "11.9.0"
     @Volatile
-    private var userAgent = "Twist/11.5.1 (Linux; Android 14; Mobile; SM-S918B)"
+    private var userAgent = "Twist/11.9.0 (Linux; Android 14; Mobile; SM-S918B)"
+    @Volatile
+    var apiNotice: String? = null
+        private set
+    @Volatile
+    var latestTwistVersion: String? = null
+        private set
     private const val REMOTE_CONFIG_URL = "https://raw.githubusercontent.com/WhooAre-you/twist-music-bot/main/remote_config.json"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -37,8 +43,12 @@ object TwistApiClient {
                     j.optString("base_url").takeIf { it.startsWith("https://") }?.let {
                         baseUrl = it.trimEnd('/') + "/"
                     }
-                    j.optString("app_version").takeIf { it.isNotBlank() }?.let { appVersion = it }
+                    j.optString("app_version").takeIf { it.isNotBlank() }?.let {
+                        appVersion = it
+                        latestTwistVersion = it
+                    }
                     j.optString("user_agent").takeIf { it.isNotBlank() }?.let { userAgent = it }
+                    apiNotice = j.optString("api_notice").takeIf { it.isNotBlank() && it != "null" }
                 }
             }
         } catch (_: Exception) {
@@ -240,14 +250,14 @@ object TwistApiClient {
     suspend fun getProfileAndBalance(account: AccountSession, lang: String = "en"): ApiResult<Pair<AccountSession, Int>> =
         withContext(Dispatchers.IO) {
             var updated = account
-            val profReq = buildHeaders(account.deviceId, account.accessToken, lang)
+            val profReq = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
                 .url("${baseUrl}register/getProfile?api_token=${account.accessToken}")
                 .post("{}".toRequestBody(JSON_MEDIA))
                 .build()
             try {
                 client.newCall(profReq).execute().use { resp ->
                     if (resp.code == 401 || resp.code == 403) {
-                        return@withContext ApiResult(false, unauthorized = true, statusCode = resp.code)
+                        return@withContext ApiResult(false, unauthorized = true, statusCode = resp.code, error = "Session expired (${resp.code})")
                     }
                     if (resp.isSuccessful) {
                         val j = JSONObject(resp.body?.string().orEmpty())
@@ -259,31 +269,59 @@ object TwistApiClient {
             } catch (_: Exception) {
             }
 
-            val bal = fetchBalanceInt(updated.accessToken, updated.deviceId, lang)
-            val finalAcc = if (bal >= 0) updated.copy(coins = bal) else updated
-            ApiResult(true, data = finalAcc to finalAcc.coins)
-        }
-
-    private fun fetchBalanceInt(accessToken: String, deviceId: String, lang: String): Int {
-        for (path in listOf("loyalty/balance", "user/loyalty/balance/details")) {
-            try {
-                val req = buildHeaders(deviceId, accessToken, lang).url("$baseUrl$path").get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val j = JSONObject(resp.body?.string().orEmpty())
-                        val v = when {
-                            j.has("balance") -> j.optInt("balance", -1)
-                            j.has("coins") -> j.optInt("coins", -1)
-                            j.has("points") -> j.optInt("points", -1)
-                            else -> -1
-                        }
-                        if (v >= 0) return v
-                    }
-                }
-            } catch (_: Exception) {
+            val balRes = fetchBalanceResult(updated.accessToken, updated.deviceId, lang, updated.tgToken)
+            if (balRes.unauthorized) {
+                return@withContext ApiResult(false, unauthorized = true, statusCode = balRes.statusCode, error = balRes.error)
+            }
+            val bal = balRes.data ?: -1
+            if (bal >= 0) {
+                val finalAcc = updated.copy(coins = bal)
+                ApiResult(true, data = finalAcc to finalAcc.coins)
+            } else {
+                ApiResult(false, data = updated to updated.coins, error = balRes.error ?: "Failed to fetch balance", statusCode = balRes.statusCode)
             }
         }
+
+    private fun extractBalanceFromJson(j: JSONObject): Int {
+        for (key in listOf("balance", "coins", "points", "totalCoins", "availableCoins")) {
+            if (j.has(key) && !j.isNull(key)) {
+                val v = j.optInt(key, -1)
+                if (v >= 0) return v
+            }
+        }
+        j.optJSONObject("data")?.let { nested ->
+            val v = extractBalanceFromJson(nested)
+            if (v >= 0) return v
+        }
         return -1
+    }
+
+    private fun fetchBalanceResult(accessToken: String, deviceId: String, lang: String, tgToken: String?): ApiResult<Int> {
+        var lastCode = 0
+        var lastErr: String? = null
+        for (path in listOf("loyalty/balance", "user/loyalty/balance/details", "user/v2/loyalty/balance")) {
+            try {
+                val req = buildHeaders(deviceId, accessToken, lang, tgToken).url("$baseUrl$path").get().build()
+                client.newCall(req).execute().use { resp ->
+                    lastCode = resp.code
+                    val txt = resp.body?.string().orEmpty()
+                    if (resp.code == 401 || resp.code == 403) {
+                        return ApiResult(false, unauthorized = true, statusCode = resp.code, error = "HTTP ${resp.code}")
+                    }
+                    if (resp.isSuccessful && txt.isNotBlank()) {
+                        val j = JSONObject(txt)
+                        val v = extractBalanceFromJson(j)
+                        if (v >= 0) return ApiResult(true, data = v, statusCode = resp.code)
+                        lastErr = "Balance key missing in response"
+                    } else {
+                        lastErr = parseErrorMessage(txt, "HTTP ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = e.localizedMessage ?: "Network error"
+            }
+        }
+        return ApiResult(false, error = lastErr ?: "Balance unavailable", statusCode = lastCode)
     }
 
     suspend fun getAchievements(account: AccountSession, lang: String = "en"): ApiResult<AchievementsData> =
@@ -437,57 +475,127 @@ object TwistApiClient {
 
     suspend fun getRedeemPackages(account: AccountSession, lang: String = "en"): ApiResult<List<RedeemPackage>> =
         withContext(Dispatchers.IO) {
-            val req = buildHeaders(account.deviceId, account.accessToken, lang)
+            val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
                 .url("${baseUrl}user/v2/loyalty/packages")
                 .get()
                 .build()
             try {
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401 || resp.code == 403) {
-                        return@withContext ApiResult(false, unauthorized = true, statusCode = resp.code)
+                        return@withContext ApiResult(false, unauthorized = true, statusCode = resp.code, error = "Session expired (${resp.code})")
                     }
                     if (!resp.isSuccessful) {
                         return@withContext ApiResult(false, error = "HTTP ${resp.code}", statusCode = resp.code)
                     }
                     val txt = resp.body?.string().orEmpty()
                     val result = mutableListOf<RedeemPackage>()
-                    val rootObj = JSONObject(txt)
-                    val packagesObj = rootObj.optJSONObject("packages")
-                    if (packagesObj != null) {
-                        val keys = packagesObj.keys()
-                        while (keys.hasNext()) {
-                            val rawCat = keys.next()
-                            val catTitle = when (rawCat) {
-                                "E_AND" -> "etisalat Gifts"
-                                "TWIST" -> "Entertainment Vouchers"
-                                else -> rawCat.replace("_", " ").lowercase()
-                                    .replaceFirstChar { it.uppercase() }
-                            }
-                            val arr = packagesObj.optJSONArray(rawCat)
-                            if (arr != null) {
-                                for (i in 0 until arr.length()) {
-                                    result.add(parsePackageObj(arr.getJSONObject(i), catTitle))
-                                }
-                            } else {
-                                val nestedObj = packagesObj.optJSONObject(rawCat)
-                                if (nestedObj != null) {
-                                    val subKeys = nestedObj.keys()
-                                    while (subKeys.hasNext()) {
-                                        val subCat = subKeys.next()
-                                        val subArr = nestedObj.optJSONArray(subCat) ?: continue
-                                        for (i in 0 until subArr.length()) {
-                                            result.add(parsePackageObj(subArr.getJSONObject(i), "$catTitle • $subCat"))
+                    val seenIds = mutableSetOf<String>()
+
+                    fun addPkg(pkg: RedeemPackage) {
+                        if (pkg.id.isNotBlank() && seenIds.add("${pkg.category}:${pkg.id}")) {
+                            result.add(pkg)
+                        }
+                    }
+
+                    fun formatCatName(raw: String): String = when (raw.uppercase()) {
+                        "E_AND", "ETISALAT" -> "etisalat Gifts"
+                        "TWIST", "VOUCHERS", "TWIST_VOUCHERS" -> "Entertainment Vouchers"
+                        else -> raw.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
+                    }
+
+                    fun extractFromNode(node: Any?, categoryLabel: String) {
+                        when (node) {
+                            is JSONArray -> {
+                                for (i in 0 until node.length()) {
+                                    val elem = node.opt(i)
+                                    if (elem is JSONObject) {
+                                        val hasPkgFields = elem.has("id") || elem.has("packageId") ||
+                                            elem.has("voucherId") || elem.has("offerId") ||
+                                            elem.has("cost") || elem.has("coins") || elem.has("points")
+                                        if (hasPkgFields) {
+                                            addPkg(parsePackageObj(elem, categoryLabel))
+                                        } else {
+                                            val nestedName = elem.optString("name")
+                                                .ifBlank { elem.optString("title") }
+                                                .ifBlank { elem.optString("category") }
+                                            val nextCat = if (nestedName.isNotBlank()) "$categoryLabel • $nestedName" else categoryLabel
+                                            val keys = elem.keys()
+                                            while (keys.hasNext()) {
+                                                val k = keys.next()
+                                                val v = elem.opt(k)
+                                                if (v is JSONArray || v is JSONObject) {
+                                                    extractFromNode(v, nextCat)
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        val rootArr = rootObj.optJSONArray("data") ?: JSONArray()
-                        for (i in 0 until rootArr.length()) {
-                            result.add(parsePackageObj(rootArr.getJSONObject(i), "Rewards"))
+                            is JSONObject -> {
+                                val hasPkgFields = (node.has("id") || node.has("packageId") || node.has("voucherId") || node.has("offerId")) &&
+                                    (node.has("cost") || node.has("coins") || node.has("points") || node.has("price"))
+                                if (hasPkgFields) {
+                                    addPkg(parsePackageObj(node, categoryLabel))
+                                    return
+                                }
+                                val keys = node.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val v = node.opt(k)
+                                    if (v is JSONArray || v is JSONObject) {
+                                        val nextCat = if (categoryLabel.isBlank()) {
+                                            formatCatName(k)
+                                        } else {
+                                            "$categoryLabel • ${formatCatName(k)}"
+                                        }
+                                        extractFromNode(v, nextCat)
+                                    }
+                                }
+                            }
                         }
                     }
+
+                    val trimmed = txt.trim()
+                    if (trimmed.startsWith("[")) {
+                        extractFromNode(JSONArray(trimmed), "Rewards")
+                    } else if (trimmed.isNotBlank()) {
+                        val rootObj = JSONObject(trimmed)
+                        val packagesObj = rootObj.opt("packages")
+                        if (packagesObj != null) {
+                            extractFromNode(packagesObj, "")
+                        }
+                        for (extraKey in listOf("vouchers", "offers", "rewards", "data", "items")) {
+                            rootObj.opt(extraKey)?.let { node ->
+                                val label = if (extraKey == "data") "Rewards" else formatCatName(extraKey)
+                                extractFromNode(node, label)
+                            }
+                        }
+                    }
+
+                    // Fallback: if only Etisalat packages were found, check dedicated voucher endpoints
+                    val hasNonEtisalat = result.any { !it.category.contains("etisalat", ignoreCase = true) }
+                    if (!hasNonEtisalat) {
+                        for (vPath in listOf("user/v2/loyalty/vouchers", "loyalty/vouchers", "user/v2/loyalty/packages?type=TWIST")) {
+                            try {
+                                val vReq = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+                                    .url("$baseUrl$vPath")
+                                    .get()
+                                    .build()
+                                client.newCall(vReq).execute().use { vResp ->
+                                    if (vResp.isSuccessful) {
+                                        val vTxt = vResp.body?.string().orEmpty().trim()
+                                        if (vTxt.startsWith("[")) {
+                                            extractFromNode(JSONArray(vTxt), "Entertainment Vouchers")
+                                        } else if (vTxt.startsWith("{")) {
+                                            extractFromNode(JSONObject(vTxt), "Entertainment Vouchers")
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+
                     ApiResult(true, data = result)
                 }
             } catch (e: Exception) {
@@ -501,32 +609,74 @@ object TwistApiClient {
             ?: imgs?.optString("inactive")?.takeIf { it.isNotBlank() }
             ?: obj.optString("image").takeIf { it.isNotBlank() }
             ?: obj.optString("logo").takeIf { it.isNotBlank() }
+            ?: obj.optString("icon").takeIf { it.isNotBlank() }
 
         val provider = obj.optString("providerName").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("brand").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("partnerName").takeIf { it.isNotBlank() && it != "null" }
             ?: category
+        val pkgId = listOf("id", "packageId", "voucherId", "offerId", "rewardId")
+            .firstNotNullOfOrNull { k -> obj.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+            ?: ""
+        val pkgTitle = listOf("name", "title", "description")
+            .firstNotNullOfOrNull { k -> obj.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+            ?: "Reward"
+        val pkgCoins = listOf("cost", "coins", "points", "price")
+            .firstNotNullOfOrNull { k -> if (obj.has(k) && !obj.isNull(k)) obj.optInt(k, -1).takeIf { it >= 0 } else null }
+            ?: 0
         return RedeemPackage(
-            id = obj.optString("id", obj.optString("packageId")),
-            category = category,
-            title = obj.optString("name", obj.optString("title", "Reward")),
+            id = pkgId,
+            category = category.ifBlank { "Rewards" },
+            title = pkgTitle,
             brand = provider,
-            coins = obj.optInt("cost", obj.optInt("coins", obj.optInt("points", 0))),
+            coins = pkgCoins,
             imageUrl = imgUrl
         )
     }
 
-    suspend fun redeemPackage(packageId: String, account: AccountSession, lang: String = "en"): ApiResult<String> =
+    suspend fun redeemPackage(packageId: String, account: AccountSession, lang: String = "en"): ApiResult<RedeemResult> =
         withContext(Dispatchers.IO) {
-            val req = buildHeaders(account.deviceId, account.accessToken, lang)
+            val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
                 .url("${baseUrl}loyalty/redeem/$packageId")
                 .post("{}".toRequestBody(JSON_MEDIA))
                 .build()
             try {
                 client.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string().orEmpty()
+                    if (resp.code == 401 || resp.code == 403) {
+                        return@withContext ApiResult(
+                            false,
+                            unauthorized = true,
+                            statusCode = resp.code,
+                            error = parseErrorMessage(txt, "Session expired (${resp.code})")
+                        )
+                    }
                     if (resp.isSuccessful) {
-                        ApiResult(true, data = "Redeemed successfully!")
+                        var voucherCode: String? = null
+                        var voucherTitle: String? = null
+                        var voucherExpiry: String? = null
+                        var msg = if (lang == "ar") "تم الاستبدال بنجاح!" else "Redeemed successfully!"
+                        if (txt.isNotBlank()) {
+                            try {
+                                val root = JSONObject(txt)
+                                val dataObj = root.optJSONObject("voucher") ?: root.optJSONObject("data") ?: root
+                                voucherCode = listOf("code", "voucherCode", "couponCode", "promoCode", "pin", "serial", "url", "link")
+                                    .firstNotNullOfOrNull { k -> dataObj.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+                                    ?: listOf("code", "voucherCode", "couponCode", "promoCode", "pin", "serial")
+                                        .firstNotNullOfOrNull { k -> root.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+                                voucherTitle = dataObj.optString("title").ifBlank { dataObj.optString("name") }.takeIf { it.isNotBlank() }
+                                val rawExp = dataObj.optString("expiryDate").ifBlank { dataObj.optString("validTill") }
+                                voucherExpiry = if (rawExp.isNotBlank() && rawExp != "null") rawExp.take(10) else {
+                                    val expMs = dataObj.optLong("expirationDate", 0L)
+                                    if (expMs > 0L) formatEpochDate(expMs) else null
+                                }
+                                root.optString("message").takeIf { it.isNotBlank() && it != "null" }?.let { msg = it }
+                            } catch (_: Exception) {
+                            }
+                        }
+                        ApiResult(true, data = RedeemResult(msg, voucherCode, voucherTitle, voucherExpiry), statusCode = resp.code)
                     } else {
-                        ApiResult(false, error = parseErrorMessage(txt, "Redeem failed (${resp.code})"))
+                        ApiResult(false, error = parseErrorMessage(txt, "Redeem failed (${resp.code})"), statusCode = resp.code)
                     }
                 }
             } catch (e: Exception) {
@@ -568,7 +718,7 @@ object TwistApiClient {
                     } else {
                         "${baseUrl}user/loyalty/history?paginationToken=${URLEncoder.encode(nextToken, "UTF-8")}"
                     }
-                    val req = buildHeaders(account.deviceId, account.accessToken, lang)
+                    val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
                         .url(url)
                         .get()
                         .build()
@@ -611,7 +761,8 @@ object TwistApiClient {
                                     coins = amount,
                                     gainedOn = formatEpochDate(dateMillis),
                                     validTill = formatEpochDate(expMillis),
-                                    isSpend = direction.equals("DEBIT", ignoreCase = true)
+                                    isSpend = direction.equals("DEBIT", ignoreCase = true),
+                                    dateMillis = dateMillis
                                 )
                             )
                         }
@@ -631,7 +782,7 @@ object TwistApiClient {
 
             if (startToken == null) {
                 try {
-                    val vReq = buildHeaders(account.deviceId, account.accessToken, lang)
+                    val vReq = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
                         .url("${baseUrl}user/v2/loyalty/voucher-history")
                         .get()
                         .build()
@@ -640,17 +791,24 @@ object TwistApiClient {
                             val txt = resp.body?.string().orEmpty()
                             val arr = if (txt.trim().startsWith("[")) JSONArray(txt) else {
                                 val obj = JSONObject(txt)
-                                obj.optJSONArray("data") ?: obj.optJSONArray("vouchers") ?: JSONArray()
+                                obj.optJSONArray("data")
+                                    ?: obj.optJSONArray("vouchers")
+                                    ?: obj.optJSONArray("items")
+                                    ?: JSONArray()
                             }
                             for (i in 0 until arr.length()) {
-                                val v = arr.getJSONObject(i)
-                                vouchers.add(
-                                    VoucherItem(
-                                        title = v.optString("title", v.optString("name", "Voucher")),
-                                        code = v.optString("code", v.optString("voucherCode", "")),
-                                        expiry = v.optString("expiryDate", v.optString("validTill", "")).take(10)
-                                    )
-                                )
+                                val raw = arr.getJSONObject(i)
+                                val v = raw.optJSONObject("voucher") ?: raw
+                                val title = listOf("title", "name", "description", "offerName")
+                                    .firstNotNullOfOrNull { k -> v.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+                                    ?: raw.optString("title", "Voucher")
+                                val code = listOf("code", "voucherCode", "couponCode", "promoCode", "pin", "serial", "url", "link")
+                                    .firstNotNullOfOrNull { k -> v.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+                                    ?: ""
+                                val rawExp = listOf("expiryDate", "validTill", "expiresAt")
+                                    .firstNotNullOfOrNull { k -> v.optString(k).takeIf { it.isNotBlank() && it != "null" } }
+                                val expiry = rawExp?.take(10) ?: formatEpochDate(v.optLong("expirationDate", 0L))
+                                vouchers.add(VoucherItem(title = title, code = code, expiry = expiry))
                             }
                         }
                     }

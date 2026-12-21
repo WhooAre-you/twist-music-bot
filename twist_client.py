@@ -7,7 +7,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_AGENT = "Twist/11.5.1 (Linux; Android 14; Mobile; SM-S918B)"
+DEFAULT_USER_AGENT = "Twist/11.9.0 (Linux; Android 14; Mobile; SM-S918B)"
 BASE_URL = os.getenv("TWIST_BASE_URL", "https://api.twistmena.com/music/").rstrip("/") + "/"
 
 # Official daily quests matching the in-app "Earn" UI
@@ -73,8 +73,8 @@ class TwistMusicClient:
             "Accept-Language": "en",
             "PLATFORM": "android",
             "channel": "mobileapp",
-            "AppVersion": "11.5.1",
-            "APP_VERSION": "11.5.1",
+            "AppVersion": "11.9.0",
+            "APP_VERSION": "11.9.0",
             "DEVICE_ID": device_id,
             "TGDeviceId": device_id,
             "sessionId": str(uuid.uuid4()),

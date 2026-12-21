@@ -1,6 +1,7 @@
 {
   "base_url": "https://api.twistmena.com/music/",
-  "app_version": "11.5.1",
-  "user_agent": "Twist/11.5.1 (Linux; Android 14; Mobile; SM-S918B)",
+  "app_version": "11.9.0",
+  "user_agent": "Twist/11.9.0 (Linux; Android 14; Mobile; SM-S918B)",
+  "api_notice": "",
   "extra_daily_quests": []
 }
