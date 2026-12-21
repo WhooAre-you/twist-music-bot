@@ -509,8 +509,9 @@ object TwistApiClient {
         for (url in searchUrls) {
             try {
                 val req = buildHeaders(account.deviceId, account.accessToken, lang).url(url).get().build()
+                var found: Triple<String, String, String>? = null
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) continue
+                    if (!resp.isSuccessful) return@use
                     val root = JSONObject(resp.body?.string().orEmpty())
                     val dataObj = root.optJSONObject("data") ?: root
 
@@ -520,7 +521,10 @@ object TwistApiClient {
                         val plId = playlists?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
                         if (plId != null) {
                             val trackId = fetchFirstTrackId("${baseUrl}songs/getPlaylistsSongs/$plId", account, lang)
-                            if (trackId != null) return Triple(trackId, "PLAYLIST", plId)
+                            if (trackId != null) {
+                                found = Triple(trackId, "PLAYLIST", plId)
+                                return@use
+                            }
                         }
                     }
 
@@ -529,15 +533,22 @@ object TwistApiClient {
                     val artistId = artists?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
                     if (artistId != null) {
                         val trackId = fetchFirstTrackId("${baseUrl}songs/getArtistSongs/$artistId/song", account, lang)
-                        if (trackId != null) return Triple(trackId, "ARTIST", artistId)
+                        if (trackId != null) {
+                            found = Triple(trackId, "ARTIST", artistId)
+                            return@use
+                        }
                     }
 
                     val songs = dataObj.optJSONArray("songs")
                         ?: dataObj.optJSONArray("tracks")
                         ?: dataObj.optJSONObject("songs")?.optJSONArray("data")
                     val songId = songs?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-                    if (songId != null) return Triple(songId, "SEARCH", songId)
+                    if (songId != null) {
+                        found = Triple(songId, "SEARCH", songId)
+                        return@use
+                    }
                 }
+                if (found != null) return found
             } catch (_: Exception) {
             }
         }
