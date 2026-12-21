@@ -250,16 +250,16 @@ object TwistApiClient {
     suspend fun getProfileAndBalance(account: AccountSession, lang: String = "en"): ApiResult<Pair<AccountSession, Int>> =
         withContext(Dispatchers.IO) {
             var updated = account
-            val profReq = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+            var profileUnauthorized = false
+            val profReq = buildHeaders(account.deviceId, account.accessToken, lang)
                 .url("${baseUrl}register/getProfile?api_token=${account.accessToken}")
                 .post("{}".toRequestBody(JSON_MEDIA))
                 .build()
             try {
                 client.newCall(profReq).execute().use { resp ->
                     if (resp.code == 401 || resp.code == 403) {
-                        return@withContext ApiResult(false, unauthorized = true, statusCode = resp.code, error = "Session expired (${resp.code})")
-                    }
-                    if (resp.isSuccessful) {
+                        profileUnauthorized = true
+                    } else if (resp.isSuccessful) {
                         val j = JSONObject(resp.body?.string().orEmpty())
                         val name = j.optString("name").ifBlank { updated.displayName.ifBlank { "+${updated.phone}" } }
                         val mail = j.optString("mail")
@@ -269,9 +269,9 @@ object TwistApiClient {
             } catch (_: Exception) {
             }
 
-            val balRes = fetchBalanceResult(updated.accessToken, updated.deviceId, lang, updated.tgToken)
-            if (balRes.unauthorized) {
-                return@withContext ApiResult(false, unauthorized = true, statusCode = balRes.statusCode, error = balRes.error)
+            val balRes = fetchBalanceResult(updated.accessToken, updated.deviceId, lang)
+            if (balRes.unauthorized || (profileUnauthorized && !balRes.success)) {
+                return@withContext ApiResult(false, unauthorized = true, statusCode = balRes.statusCode, error = balRes.error ?: "Session expired")
             }
             val bal = balRes.data ?: -1
             if (bal >= 0) {
@@ -296,12 +296,12 @@ object TwistApiClient {
         return -1
     }
 
-    private fun fetchBalanceResult(accessToken: String, deviceId: String, lang: String, tgToken: String?): ApiResult<Int> {
+    private fun fetchBalanceResult(accessToken: String, deviceId: String, lang: String): ApiResult<Int> {
         var lastCode = 0
         var lastErr: String? = null
         for (path in listOf("loyalty/balance", "user/loyalty/balance/details", "user/v2/loyalty/balance")) {
             try {
-                val req = buildHeaders(deviceId, accessToken, lang, tgToken).url("$baseUrl$path").get().build()
+                val req = buildHeaders(deviceId, accessToken, lang).url("$baseUrl$path").get().build()
                 client.newCall(req).execute().use { resp ->
                     lastCode = resp.code
                     val txt = resp.body?.string().orEmpty()
@@ -475,7 +475,7 @@ object TwistApiClient {
 
     suspend fun getRedeemPackages(account: AccountSession, lang: String = "en"): ApiResult<List<RedeemPackage>> =
         withContext(Dispatchers.IO) {
-            val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+            val req = buildHeaders(account.deviceId, account.accessToken, lang)
                 .url("${baseUrl}user/v2/loyalty/packages")
                 .get()
                 .build()
@@ -577,7 +577,7 @@ object TwistApiClient {
                     if (!hasNonEtisalat) {
                         for (vPath in listOf("user/v2/loyalty/vouchers", "loyalty/vouchers", "user/v2/loyalty/packages?type=TWIST")) {
                             try {
-                                val vReq = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+                                val vReq = buildHeaders(account.deviceId, account.accessToken, lang)
                                     .url("$baseUrl$vPath")
                                     .get()
                                     .build()
@@ -636,7 +636,7 @@ object TwistApiClient {
 
     suspend fun redeemPackage(packageId: String, account: AccountSession, lang: String = "en"): ApiResult<RedeemResult> =
         withContext(Dispatchers.IO) {
-            val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+            val req = buildHeaders(account.deviceId, account.accessToken, lang)
                 .url("${baseUrl}loyalty/redeem/$packageId")
                 .post("{}".toRequestBody(JSON_MEDIA))
                 .build()
@@ -718,7 +718,7 @@ object TwistApiClient {
                     } else {
                         "${baseUrl}user/loyalty/history?paginationToken=${URLEncoder.encode(nextToken, "UTF-8")}"
                     }
-                    val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+                    val req = buildHeaders(account.deviceId, account.accessToken, lang)
                         .url(url)
                         .get()
                         .build()
@@ -782,7 +782,7 @@ object TwistApiClient {
 
             if (startToken == null) {
                 try {
-                    val vReq = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+                    val vReq = buildHeaders(account.deviceId, account.accessToken, lang)
                         .url("${baseUrl}user/v2/loyalty/voucher-history")
                         .get()
                         .build()

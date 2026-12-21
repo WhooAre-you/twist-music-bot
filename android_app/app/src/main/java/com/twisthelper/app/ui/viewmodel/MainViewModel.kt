@@ -207,7 +207,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val (achRes, pkgRes, histRes) = coroutineScope {
                 val a = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) } }
                 val p = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getRedeemPackages(it, lang) } }
-                val h = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang, maxPages = 5) } }
+                val h = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang, maxPages = 10) } }
                 Triple(a.await(), p.await(), h.await())
             }
 
@@ -516,9 +516,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun switchAccount(phone: String) {
         sm.switchActiveAccount(phone)
+        val lang = _ui.value.settings.language
+        val limit = _ui.value.settings.monthlyUnitsLimit
         _ui.value = _ui.value.copy(
             accounts = sm.getAccounts(),
-            activeAccount = sm.getActiveAccount()
+            activeAccount = sm.getActiveAccount(),
+            historyTransactions = emptyList(),
+            vouchers = emptyList(),
+            redeemPackages = emptyList(),
+            monthlyUnits = computeMonthlyUnits(emptyList(), limit, lang),
+            apiWarning = null
         )
         refreshAllData()
     }
