@@ -13,12 +13,19 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 object OtaUpdater {
     private const val REPO_LATEST_URL = "https://api.github.com/repos/WhooAre-you/twist-music-bot/releases/latest"
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 
     suspend fun checkForUpdate(): OtaReleaseInfo? = withContext(Dispatchers.IO) {
         try {
@@ -82,16 +89,21 @@ object OtaUpdater {
                 val otaDir = File(context.cacheDir, "ota").apply { mkdirs() }
                 val apkFile = File(otaDir, "twist_helper_update.apk")
 
-                body.byteStream().use { input ->
+                BufferedInputStream(body.byteStream(), 65536).use { input ->
                     FileOutputStream(apkFile).use { output ->
-                        val buf = ByteArray(8192)
+                        val buf = ByteArray(65536)
                         var downloaded = 0L
+                        var lastPct = -1
                         var read: Int
                         while (input.read(buf).also { read = it } != -1) {
                             output.write(buf, 0, read)
                             downloaded += read
                             if (total > 0) {
-                                onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
+                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
                             }
                         }
                     }
