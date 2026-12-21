@@ -10,11 +10,8 @@ SESSION_FILE = "twist_session.json"
 
 def load_session():
     if os.path.exists(SESSION_FILE):
-        try:
-            with open(SESSION_FILE, "r") as f:
-                return json.load(f)
-        except Exception:
-            pass
+        with open(SESSION_FILE, "r") as f:
+            return json.load(f)
     return None
 
 def req(method, path, body=None, token=None, dev_id=None):
@@ -47,65 +44,43 @@ def req(method, path, body=None, token=None, dev_id=None):
         return 0, str(e)
 
 sess = load_session()
-if not sess or not sess.get("token"):
-    print("No saved session!")
-    raise SystemExit(1)
 token = sess["token"]
 DEV_ID = sess["dev_id"]
+now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-now_iso = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+for play_type in ["Stream", "Play", "End", "1", "full", "stream"]:
+    batch = {
+        "logList": [
+            {
+                "dateTime": now_iso,
+                "log": {
+                    "TrackId": "355012633",
+                    "Source": "Playlist",
+                    "SourceId": 5764333,
+                    "Seconds": "35",
+                    "Guid": str(uuid.uuid4()),
+                    "FileSource": "Stream",
+                    "LogPlayType": play_type,
+                    "AudioQuality": "high",
+                    "Country": "EG",
+                    "Latitude": 30.0444,
+                    "Longitude": 31.2357,
+                    "description": "",
+                    "recommendationId": "",
+                },
+            }
+        ]
+    }
+    st, out = req("POST", "streamingV2/reportSongStreamingV2", batch, token=token, dev_id=DEV_ID)
+    print(f"LogPlayType={play_type} -> {st}: {out[:200]}")
 
-batch_body = {
-    "logList": [
-        {
-            "dateTime": now_iso,
-            "log": {
-                "TrackId": "192423235",
-                "Source": "ARTIST",
-                "SourceId": 180931,
-                "Seconds": "35",
-                "Guid": str(uuid.uuid4()),
-                "FileSource": "ONLINE",
-                "LogPlayType": "FULL",
-                "AudioQuality": "high",
-                "Country": "EG",
-                "Latitude": 30.0444,
-                "Longitude": 31.2357,
-                "description": "",
-                "recommendationId": "",
-            },
-        },
-        {
-            "dateTime": now_iso,
-            "log": {
-                "TrackId": "355012633",
-                "Source": "PLAYLIST",
-                "SourceId": 5764333,
-                "Seconds": "35",
-                "Guid": str(uuid.uuid4()),
-                "FileSource": "ONLINE",
-                "LogPlayType": "FULL",
-                "AudioQuality": "high",
-                "Country": "EG",
-                "Latitude": 30.0444,
-                "Longitude": 31.2357,
-                "description": "",
-                "recommendationId": "",
-            },
-        },
-    ]
-}
-
-print("=== Testing streamingV2/reportSongStreamingV2 with LogWithTimestamp ===")
-st, out = req("POST", "streamingV2/reportSongStreamingV2", batch_body, token=token, dev_id=DEV_ID)
-print(f"  v2 batch -> {st}: {out[:300]}")
-
-for qid in ("ARTIST_FAN_STREAMING", "PLAYLIST_FAN_STREAMING"):
-    st_c, out_c = req("POST", f"loyalty/action/{qid}", {"actionId": qid}, token=token, dev_id=DEV_ID)
-    print(f"  claim {qid} -> {st_c}: {out_c[:200]}")
-
-st_a, out_a = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
-for cat in json.loads(out_a).get("badges", []):
-    for b in cat.get("badges", []):
-        if b.get("id") in ("ARTIST_FAN_STREAMING", "PLAYLIST_FAN_STREAMING"):
-            print(" ", b.get("id"), "-> rewarded:", b.get("rewarded"))
+# Also test v1 reportSongStreaming with query/body variations
+for label, path, body in [
+    ("v1 Stream/Playlist", "streaming/reportSongStreaming/355012633", {
+        "TrackId": "355012633", "Source": "Playlist", "SourceId": "5764333",
+        "Seconds": "35", "Guid": str(uuid.uuid4()), "FileSource": "Stream",
+        "LogPlayType": "Stream", "AudioQuality": "high", "description": "", "recommendationId": ""
+    }),
+]:
+    st, out = req("POST", path, body, token=token, dev_id=DEV_ID)
+    print(f"{label} -> {st}: {out[:200]}")
