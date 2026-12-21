@@ -449,7 +449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private val UNITS_REGEX = Regex("""(\d+)\s*(?:units?|وحد(?:ة|ات))""", RegexOption.IGNORE_CASE)
+        private val UNITS_REGEX = Regex("""(\d+)\s*(?:[a-zA-Z&]+\s+){0,2}(?:units?|وحد(?:ة|ات))""", RegexOption.IGNORE_CASE)
 
         fun extractEtisalatUnits(title: String): Int {
             val match = UNITS_REGEX.find(title)

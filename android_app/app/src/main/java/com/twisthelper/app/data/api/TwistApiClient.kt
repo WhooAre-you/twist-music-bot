@@ -492,7 +492,7 @@ object TwistApiClient {
                     val seenIds = mutableSetOf<String>()
 
                     fun addPkg(pkg: RedeemPackage) {
-                        if (pkg.id.isNotBlank() && seenIds.add("${pkg.category}:${pkg.id}")) {
+                        if (pkg.id.isNotBlank() && pkg.coins > 0 && seenIds.add(pkg.id)) {
                             result.add(pkg)
                         }
                     }
@@ -503,16 +503,18 @@ object TwistApiClient {
                         else -> raw.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
                     }
 
+                    fun hasPositiveCoins(obj: JSONObject): Boolean {
+                        return listOf("cost", "coins", "points", "price")
+                            .any { k -> obj.has(k) && !obj.isNull(k) && obj.optInt(k, 0) > 0 }
+                    }
+
                     fun extractFromNode(node: Any?, categoryLabel: String) {
                         when (node) {
                             is JSONArray -> {
                                 for (i in 0 until node.length()) {
                                     val elem = node.opt(i)
                                     if (elem is JSONObject) {
-                                        val hasPkgFields = elem.has("id") || elem.has("packageId") ||
-                                            elem.has("voucherId") || elem.has("offerId") ||
-                                            elem.has("cost") || elem.has("coins") || elem.has("points")
-                                        if (hasPkgFields) {
+                                        if (hasPositiveCoins(elem)) {
                                             addPkg(parsePackageObj(elem, categoryLabel))
                                         } else {
                                             val nestedName = elem.optString("name")
@@ -532,9 +534,7 @@ object TwistApiClient {
                                 }
                             }
                             is JSONObject -> {
-                                val hasPkgFields = (node.has("id") || node.has("packageId") || node.has("voucherId") || node.has("offerId")) &&
-                                    (node.has("cost") || node.has("coins") || node.has("points") || node.has("price"))
-                                if (hasPkgFields) {
+                                if (hasPositiveCoins(node)) {
                                     addPkg(parsePackageObj(node, categoryLabel))
                                     return
                                 }
@@ -563,35 +563,11 @@ object TwistApiClient {
                         val packagesObj = rootObj.opt("packages")
                         if (packagesObj != null) {
                             extractFromNode(packagesObj, "")
-                        }
-                        for (extraKey in listOf("vouchers", "offers", "rewards", "data", "items")) {
-                            rootObj.opt(extraKey)?.let { node ->
-                                val label = if (extraKey == "data") "Rewards" else formatCatName(extraKey)
-                                extractFromNode(node, label)
-                            }
-                        }
-                    }
-
-                    // Fallback: if only Etisalat packages were found, check dedicated voucher endpoints
-                    val hasNonEtisalat = result.any { !it.category.contains("etisalat", ignoreCase = true) }
-                    if (!hasNonEtisalat) {
-                        for (vPath in listOf("user/v2/loyalty/vouchers", "loyalty/vouchers", "user/v2/loyalty/packages?type=TWIST")) {
-                            try {
-                                val vReq = buildHeaders(account.deviceId, account.accessToken, lang)
-                                    .url("$baseUrl$vPath")
-                                    .get()
-                                    .build()
-                                client.newCall(vReq).execute().use { vResp ->
-                                    if (vResp.isSuccessful) {
-                                        val vTxt = vResp.body?.string().orEmpty().trim()
-                                        if (vTxt.startsWith("[")) {
-                                            extractFromNode(JSONArray(vTxt), "Entertainment Vouchers")
-                                        } else if (vTxt.startsWith("{")) {
-                                            extractFromNode(JSONObject(vTxt), "Entertainment Vouchers")
-                                        }
-                                    }
+                        } else {
+                            for (extraKey in listOf("data", "rewards", "items")) {
+                                rootObj.opt(extraKey)?.let { node ->
+                                    extractFromNode(node, "Rewards")
                                 }
-                            } catch (_: Exception) {
                             }
                         }
                     }
@@ -750,18 +726,24 @@ object TwistApiClient {
 
                             val title = item.optString("description")
                                 .ifBlank { item.optString("title", "Activity") }
-                            val amount = item.optInt("amount", item.optInt("coins", 0))
+                            val rawAmount = item.optInt("amount", item.optInt("coins", 0))
                             val direction = item.optString("direction", "CREDIT")
-                            val dateMillis = item.optLong("date", 0L)
-                            val expMillis = item.optLong("expirationDate", 0L)
+                            val rawDate = item.optLong("date", 0L)
+                            val dateMillis = if (rawDate in 1L..9_999_999_999L) rawDate * 1000L else rawDate
+                            val rawExp = item.optLong("expirationDate", 0L)
+                            val expMillis = if (rawExp in 1L..9_999_999_999L) rawExp * 1000L else rawExp
+                            val spend = direction.equals("DEBIT", ignoreCase = true) ||
+                                direction.equals("SPEND", ignoreCase = true) ||
+                                direction.equals("REDEEM", ignoreCase = true) ||
+                                rawAmount < 0
 
                             txs.add(
                                 HistoryTransaction(
                                     title = title,
-                                    coins = amount,
+                                    coins = kotlin.math.abs(rawAmount),
                                     gainedOn = formatEpochDate(dateMillis),
                                     validTill = formatEpochDate(expMillis),
-                                    isSpend = direction.equals("DEBIT", ignoreCase = true),
+                                    isSpend = spend,
                                     dateMillis = dateMillis
                                 )
                             )

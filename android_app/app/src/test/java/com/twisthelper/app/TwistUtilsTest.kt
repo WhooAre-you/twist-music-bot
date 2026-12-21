@@ -27,6 +27,8 @@ class TwistUtilsTest {
     @Test
     fun extractEtisalatUnits_parsesUnitsCorrectly() {
         assertEquals(500, MainViewModel.extractEtisalatUnits("500 Units"))
+        assertEquals(500, MainViewModel.extractEtisalatUnits("500 etisalat units"))
+        assertEquals(1000, MainViewModel.extractEtisalatUnits("Redeemed 1000 etisalat units"))
         assertEquals(1000, MainViewModel.extractEtisalatUnits("Etisalat 1000 Unit"))
         assertEquals(250, MainViewModel.extractEtisalatUnits("250 وحدة"))
         assertEquals(0, MainViewModel.extractEtisalatUnits("Talabat 50 EGP Voucher"))
