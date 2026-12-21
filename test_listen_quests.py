@@ -74,7 +74,6 @@ if not token:
     if st != 200:
         print("sendCode failed:", st, out)
         raise SystemExit(1)
-
     otp = input("OTP: ").strip()
     st, out = req("POST", "Dlogin/verify", {"dial": phone, "verifyCode": otp}, dev_id=DEV_ID)
     if st != 200:
@@ -84,35 +83,22 @@ if not token:
     token = j.get("accessToken") or j.get("token")
     DEV_ID = j.get("tgDeviceId") or DEV_ID
     save_session({"token": token, "refresh_token": j.get("refreshToken", ""), "dev_id": DEV_ID})
-    print("Session saved to twist_session.json!")
+    print("Session saved!")
 else:
-    print("Using saved session from twist_session.json!")
+    print("Using saved session!")
 
-def search_recipe(query, want_type):
-    q = urllib.parse.quote(query)
-    st, out = req("GET", f"search/search?query={q}&limit=10", token=token, dev_id=DEV_ID)
-    print(f"search({query}) -> {st}")
-    if st != 200:
-        return None
-    j = json.loads(out)
-    for item in j.get("recipeResults", []):
-        if item.get("type", "").lower() == want_type.lower():
-            print("  Matched:", item.get("id"), item.get("type"), item.get("name"))
-            return item.get("id")
-    for item in j.get("recipeResults", []):
-        print("  Fallback item:", item.get("id"), item.get("type"))
-        return item.get("id")
-    return None
-
-def get_first_track(path):
-    st, out = req("GET", path, token=token, dev_id=DEV_ID)
-    print(f"tracks({path}) -> {st}: {out[:200]}")
-    if st != 200:
-        return None
-    j = json.loads(out)
-    arr = j if isinstance(j, list) else (j.get("data") or j.get("songs") or j.get("tracks") or [])
-    if arr and isinstance(arr, list):
-        return arr[0].get("id") or arr[0].get("trackId")
+def extract_first_track_id(obj):
+    if isinstance(obj, list):
+        for elem in obj:
+            if isinstance(elem, dict) and (elem.get("id") or elem.get("trackId")):
+                return str(elem.get("id") or elem.get("trackId"))
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                tid = v[0].get("id") or v[0].get("trackId")
+                if tid:
+                    print(f"  Found track in key '{k}': {tid}")
+                    return str(tid)
     return None
 
 def report_stream(track_id, source, source_id):
@@ -133,24 +119,36 @@ def report_stream(track_id, source, source_id):
     st, out = req("POST", f"streaming/reportSongStreaming/{track_id}", body, token=token, dev_id=DEV_ID)
     print(f"  reportSongStreaming({track_id}) -> {st}: {out[:200]}")
 
-print("\n=== Testing Elissa (ARTIST_FAN_STREAMING) ===")
-artist_id = search_recipe("Elissa", "artist") or "180931"
-track_id = get_first_track(f"songs/getArtistSongs/{artist_id}/song")
-if track_id:
-    report_stream(track_id, "ARTIST", artist_id)
+print("\n=== 1. Elissa Track Discovery ===")
+st, out = req("GET", f"search/search?query={urllib.parse.quote('Elissa')}&limit=15", token=token, dev_id=DEV_ID)
+elissa_track = None
+for item in json.loads(out).get("recipeResults", []):
+    print("  recipe:", item.get("id"), item.get("type"))
+    if item.get("type", "").lower() in ("song", "track") and not elissa_track:
+        elissa_track = str(item.get("id"))
+
+if not elissa_track:
+    st_d, out_d = req("GET", "artist/getArtistDetails/180931", token=token, dev_id=DEV_ID)
+    print("  artist/getArtistDetails ->", st_d, list(json.loads(out_d).keys()) if st_d == 200 else out_d[:150])
+    if st_d == 200:
+        elissa_track = extract_first_track_id(json.loads(out_d))
+
+if elissa_track:
+    report_stream(elissa_track, "ARTIST", "180931")
     st_a, out_a = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
     print("  claim ARTIST_FAN_STREAMING ->", st_a, out_a[:200])
 
-print("\n=== Testing كبسولة العربي (PLAYLIST_FAN_STREAMING) ===")
-pl_id = search_recipe("كبسولة العربي", "playlist")
-if pl_id:
-    pl_track = get_first_track(f"songs/getPlaylistsSongs/{pl_id}")
+print("\n=== 2. كبسولة العربي Playlist (5764333) ===")
+st_p, out_p = req("GET", "songs/getPlaylistsSongs/5764333", token=token, dev_id=DEV_ID)
+print("  playlist status:", st_p, "keys:", list(json.loads(out_p).keys()) if st_p == 200 else out_p[:150])
+if st_p == 200:
+    pl_track = extract_first_track_id(json.loads(out_p))
     if pl_track:
-        report_stream(pl_track, "PLAYLIST", pl_id)
-        st_p, out_p = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
-        print("  claim PLAYLIST_FAN_STREAMING ->", st_p, out_p[:200])
+        report_stream(pl_track, "PLAYLIST", "5764333")
+        st_c, out_c = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
+        print("  claim PLAYLIST_FAN_STREAMING ->", st_c, out_c[:200])
 
-print("\n=== Checking Achievements again ===")
+print("\n=== 3. Achievements Result ===")
 st, out = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
 for cat in json.loads(out).get("badges", []):
     for b in cat.get("badges", []):
