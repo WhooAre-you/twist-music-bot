@@ -310,8 +310,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
+                val isListenQuest = q.title.contains("Listen", ignoreCase = true) ||
+                    q.title.contains("استمع") ||
+                    q.id.contains("LISTEN", ignoreCase = true)
                 val res = TwistApiClient.withValidSession(activeAcc, sm) {
-                    TwistApiClient.completeSingleTask(q.id, it, lang)
+                    if (isListenQuest) {
+                        TwistApiClient.completeListenQuest(q, it, lang)
+                    } else {
+                        TwistApiClient.completeSingleTask(q.id, it, lang)
+                    }
                 }
                 val st = res.data ?: TaskRunStatus.FAILED
                 val msg = when (st) {
