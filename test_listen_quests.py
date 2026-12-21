@@ -54,99 +54,45 @@ def req(method, path, body=None, token=None, dev_id=None):
 sess = load_session()
 token = sess.get("token") if sess else None
 DEV_ID = sess.get("dev_id") if sess else uuid.uuid4().hex[:16]
-
-if token:
-    st_chk, _ = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
-    if st_chk in (401, 403) and sess.get("refresh_token"):
-        st_r, out_r = req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]}, dev_id=DEV_ID)
-        if st_r == 200:
-            jr = json.loads(out_r)
-            token = jr.get("accessToken") or jr.get("token")
-            save_session({"token": token, "refresh_token": jr.get("refreshToken", sess["refresh_token"]), "dev_id": DEV_ID})
-        else:
-            token = None
-
 if not token:
-    phone = input("Phone [01157332632]: ").strip() or "01157332632"
-    if phone.startswith("0") and len(phone) == 11:
-        phone = "20" + phone[1:]
-    st, out = req("POST", "Dlogin/sendCode", {"dial": phone}, dev_id=DEV_ID)
-    if st != 200:
-        print("sendCode failed:", st, out)
-        raise SystemExit(1)
-    otp = input("OTP: ").strip()
-    st, out = req("POST", "Dlogin/verify", {"dial": phone, "verifyCode": otp}, dev_id=DEV_ID)
-    if st != 200:
-        print("verify failed:", st, out)
-        raise SystemExit(1)
-    j = json.loads(out)
-    token = j.get("accessToken") or j.get("token")
-    DEV_ID = j.get("tgDeviceId") or DEV_ID
-    save_session({"token": token, "refresh_token": j.get("refreshToken", ""), "dev_id": DEV_ID})
-    print("Session saved!")
-else:
-    print("Using saved session!")
-
-def extract_first_track_id(obj):
-    if isinstance(obj, list):
-        for elem in obj:
-            if isinstance(elem, dict) and (elem.get("id") or elem.get("trackId")):
-                return str(elem.get("id") or elem.get("trackId"))
-    elif isinstance(obj, dict):
-        for k, v in obj.items():
-            if isinstance(v, list) and v and isinstance(v[0], dict):
-                tid = v[0].get("id") or v[0].get("trackId")
-                if tid:
-                    print(f"  Found track in key '{k}': {tid}")
-                    return str(tid)
-    return None
+    print("No saved session!")
+    raise SystemExit(1)
 
 def report_stream(track_id, source, source_id):
-    st_u, out_u = req("POST", "streaming/getSongStreamingURL", {"trackId": track_id, "audioQuality": "HIGH"}, token=token, dev_id=DEV_ID)
-    print(f"  getSongStreamingURL -> {st_u}: {out_u[:120]}")
     body = {
-        "trackId": str(track_id),
-        "source": source,
-        "sourceId": str(source_id),
-        "seconds": "35",
-        "guid": str(uuid.uuid4()),
-        "fileSource": "ONLINE",
-        "logPlayType": "FULL",
-        "audioQuality": "HIGH",
+        "TrackId": str(track_id),
+        "Source": source,
+        "SourceId": str(source_id),
+        "Seconds": "35",
+        "Guid": str(uuid.uuid4()),
+        "FileSource": "ONLINE",
+        "LogPlayType": "FULL",
+        "AudioQuality": "HIGH",
         "description": "",
         "recommendationId": "",
     }
     st, out = req("POST", f"streaming/reportSongStreaming/{track_id}", body, token=token, dev_id=DEV_ID)
-    print(f"  reportSongStreaming({track_id}) -> {st}: {out[:200]}")
+    print(f"  reportSongStreaming({track_id}, {source}, {source_id}) -> {st}: {out[:200]}")
+    return st == 200
 
-print("\n=== 1. Elissa Track Discovery ===")
-st, out = req("GET", f"search/search?query={urllib.parse.quote('Elissa')}&limit=15", token=token, dev_id=DEV_ID)
-elissa_track = None
-for item in json.loads(out).get("recipeResults", []):
-    print("  recipe:", item.get("id"), item.get("type"))
-    if item.get("type", "").lower() in ("song", "track") and not elissa_track:
-        elissa_track = str(item.get("id"))
-
-if not elissa_track:
-    st_d, out_d = req("GET", "artist/getArtistDetails/180931", token=token, dev_id=DEV_ID)
-    print("  artist/getArtistDetails ->", st_d, list(json.loads(out_d).keys()) if st_d == 200 else out_d[:150])
-    if st_d == 200:
-        elissa_track = extract_first_track_id(json.loads(out_d))
-
-if elissa_track:
-    report_stream(elissa_track, "ARTIST", "180931")
-    st_a, out_a = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
-    print("  claim ARTIST_FAN_STREAMING ->", st_a, out_a[:200])
+print("\n=== 1. Elissa (ARTIST_FAN_STREAMING) ===")
+# 192423235 was returned from search/search?query=Elissa
+report_stream("192423235", "ARTIST", "180931")
+st_a, out_a = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
+print("  claim ARTIST_FAN_STREAMING ->", st_a, out_a[:200])
 
 print("\n=== 2. كبسولة العربي Playlist (5764333) ===")
 st_p, out_p = req("GET", "songs/getPlaylistsSongs/5764333", token=token, dev_id=DEV_ID)
-print("  playlist status:", st_p, "keys:", list(json.loads(out_p).keys()) if st_p == 200 else out_p[:150])
 if st_p == 200:
-    pl_track = extract_first_track_id(json.loads(out_p))
-    if pl_track:
-        report_stream(pl_track, "PLAYLIST", "5764333")
-        st_c, out_c = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
-        print("  claim PLAYLIST_FAN_STREAMING ->", st_c, out_c[:200])
+    items = json.loads(out_p).get("items", [])
+    print("  items count:", len(items), "sample item:", json.dumps(items[0])[:250] if items else "empty")
+    if items:
+        first = items[0]
+        pl_track = first.get("id") or first.get("trackId") or (first.get("track") or {}).get("id") or (first.get("song") or {}).get("id")
+        if pl_track:
+            report_stream(pl_track, "PLAYLIST", "5764333")
+            st_c, out_c = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
+            print("  claim PLAYLIST_FAN_STREAMING ->", st_c, out_c[:200])
 
 print("\n=== 3. Achievements Result ===")
 st, out = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
