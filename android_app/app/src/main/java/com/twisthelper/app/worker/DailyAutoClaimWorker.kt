@@ -49,7 +49,7 @@ class DailyAutoClaimWorker(
             }
 
             val now = ZonedDateTime.now(CAIRO_ZONE)
-            var nextRun = now.withHour(2).withMinute(0).withSecond(0).withNano(0)
+            var nextRun = now.withHour(2).withMinute(5).withSecond(0).withNano(0)
             if (!nextRun.isAfter(now)) {
                 nextRun = nextRun.plusDays(1)
             }
@@ -97,7 +97,8 @@ class DailyAutoClaimWorker(
             if (!settings.autoClaimEnabled || sm.getAccounts().isEmpty()) return
             val now = ZonedDateTime.now(CAIRO_ZONE)
             val today = now.toLocalDate().toString()
-            if (now.hour >= 2 && settings.lastAutoClaimDate != today) {
+            val pastScheduledTime = now.hour > 2 || (now.hour == 2 && now.minute >= 5)
+            if (pastScheduledTime && settings.lastAutoClaimDate != today) {
                 runNow(context)
             }
         }
@@ -190,7 +191,7 @@ class DailyAutoClaimWorker(
         val today = ZonedDateTime.now(CAIRO_ZONE).toLocalDate().toString()
         sm.updateSettings { it.copy(lastAutoClaimDate = today) }
 
-        val title = if (lang == "ar") "✅ اكتملت المهمات التلقائية (2:00 ص)" else "✅ 2:00 AM Auto-Claim Finished"
+        val title = if (lang == "ar") "✅ اكتملت المهمات التلقائية (2:05 ص)" else "✅ 2:05 AM Auto-Claim Finished"
         val body = if (lang == "ar") {
             "تم تنفيذ $totalDone مهمة وكسب +$totalCoins كوينز"
         } else {

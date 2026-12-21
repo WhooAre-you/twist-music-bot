@@ -516,7 +516,7 @@ fun ProfileScreen(ui: MainUiState, vm: MainViewModel) {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (ar) "⏰ تخليص المهمات تلقائياً (2:00 ص)" else "⏰ Auto-Claim Daily Quests (2:00 AM)",
+                        if (ar) "⏰ تخليص المهمات تلقائياً (2:05 ص)" else "⏰ Auto-Claim Daily Quests (2:05 AM)",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
@@ -572,7 +572,7 @@ fun ProfileScreen(ui: MainUiState, vm: MainViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = TwistCardBg, contentColor = Color.White)
-                ) { Text(if (ar) "🔋 السماح بالعمل في الخلفية (2:00 ص)" else "🔋 Allow Background Battery Access") }
+                ) { Text(if (ar) "🔋 السماح بالعمل في الخلفية (2:05 ص)" else "🔋 Allow Background Battery Access") }
 
                 Button(
                     onClick = { vm.logoutCurrentAccount() },
