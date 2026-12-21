@@ -1,14 +1,29 @@
 import json
+import os
 import uuid
 import urllib.request
 import urllib.parse
 import urllib.error
 
 BASE = "https://api.twistmena.com/music/"
-DEV_ID = uuid.uuid4().hex[:16]
+SESSION_FILE = "twist_session.json"
 
-def req(method, path, body=None, token=None):
+def load_session():
+    if os.path.exists(SESSION_FILE):
+        try:
+            with open(SESSION_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return None
+
+def save_session(sess):
+    with open(SESSION_FILE, "w") as f:
+        json.dump(sess, f)
+
+def req(method, path, body=None, token=None, dev_id=None):
     url = path if path.startswith("http") else BASE + path
+    dev = dev_id or "1234567890abcdef"
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -17,8 +32,8 @@ def req(method, path, body=None, token=None):
         "channel": "mobileapp",
         "AppVersion": "11.9.0",
         "APP_VERSION": "11.9.0",
-        "DEVICE_ID": DEV_ID,
-        "TGDeviceId": DEV_ID,
+        "DEVICE_ID": dev,
+        "TGDeviceId": dev,
         "sessionId": str(uuid.uuid4()),
         "User-Agent": "Twist/11.9.0 (Linux; Android 14; Mobile; SM-S918B)",
     }
@@ -36,25 +51,46 @@ def req(method, path, body=None, token=None):
     except Exception as e:
         return 0, str(e)
 
-phone = input("Phone (e.g. 01157332632): ").strip()
-if phone.startswith("0") and len(phone) == 11:
-    phone = "20" + phone[1:]
-st, out = req("POST", "Dlogin/sendCode", {"dial": phone})
-if st != 200:
-    print("sendCode failed:", st, out)
-    raise SystemExit(1)
+sess = load_session()
+token = sess.get("token") if sess else None
+DEV_ID = sess.get("dev_id") if sess else uuid.uuid4().hex[:16]
 
-otp = input("OTP: ").strip()
-st, out = req("POST", "Dlogin/verify", {"dial": phone, "verifyCode": otp})
-if st != 200:
-    print("verify failed:", st, out)
-    raise SystemExit(1)
+if token:
+    st_chk, _ = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
+    if st_chk in (401, 403) and sess.get("refresh_token"):
+        st_r, out_r = req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]}, dev_id=DEV_ID)
+        if st_r == 200:
+            jr = json.loads(out_r)
+            token = jr.get("accessToken") or jr.get("token")
+            save_session({"token": token, "refresh_token": jr.get("refreshToken", sess["refresh_token"]), "dev_id": DEV_ID})
+        else:
+            token = None
 
-token = json.loads(out).get("accessToken") or json.loads(out).get("token")
+if not token:
+    phone = input("Phone (e.g. 01157332632): ").strip()
+    if phone.startswith("0") and len(phone) == 11:
+        phone = "20" + phone[1:]
+    st, out = req("POST", "Dlogin/sendCode", {"dial": phone}, dev_id=DEV_ID)
+    if st != 200:
+        print("sendCode failed:", st, out)
+        raise SystemExit(1)
+
+    otp = input("OTP: ").strip()
+    st, out = req("POST", "Dlogin/verify", {"dial": phone, "verifyCode": otp}, dev_id=DEV_ID)
+    if st != 200:
+        print("verify failed:", st, out)
+        raise SystemExit(1)
+    j = json.loads(out)
+    token = j.get("accessToken") or j.get("token")
+    DEV_ID = j.get("tgDeviceId") or DEV_ID
+    save_session({"token": token, "refresh_token": j.get("refreshToken", ""), "dev_id": DEV_ID})
+    print("Session saved to twist_session.json!")
+else:
+    print("Using saved session from twist_session.json!")
 
 def search_recipe(query, want_type):
     q = urllib.parse.quote(query)
-    st, out = req("GET", f"search/search?query={q}&limit=10", token=token)
+    st, out = req("GET", f"search/search?query={q}&limit=10", token=token, dev_id=DEV_ID)
     print(f"search({query}) -> {st}")
     if st != 200:
         return None
@@ -69,7 +105,7 @@ def search_recipe(query, want_type):
     return None
 
 def get_first_track(path):
-    st, out = req("GET", path, token=token)
+    st, out = req("GET", path, token=token, dev_id=DEV_ID)
     print(f"tracks({path}) -> {st}: {out[:200]}")
     if st != 200:
         return None
@@ -80,8 +116,7 @@ def get_first_track(path):
     return None
 
 def report_stream(track_id, source, source_id):
-    # Also test getSongStreamingURL first
-    st_u, out_u = req("POST", "streaming/getSongStreamingURL", {"trackId": track_id, "audioQuality": "HIGH"}, token=token)
+    st_u, out_u = req("POST", "streaming/getSongStreamingURL", {"trackId": track_id, "audioQuality": "HIGH"}, token=token, dev_id=DEV_ID)
     print(f"  getSongStreamingURL -> {st_u}: {out_u[:120]}")
     body = {
         "trackId": str(track_id),
@@ -95,7 +130,7 @@ def report_stream(track_id, source, source_id):
         "description": "",
         "recommendationId": "",
     }
-    st, out = req("POST", f"streaming/reportSongStreaming/{track_id}", body, token=token)
+    st, out = req("POST", f"streaming/reportSongStreaming/{track_id}", body, token=token, dev_id=DEV_ID)
     print(f"  reportSongStreaming({track_id}) -> {st}: {out[:200]}")
 
 print("\n=== Testing Elissa (ARTIST_FAN_STREAMING) ===")
@@ -103,7 +138,7 @@ artist_id = search_recipe("Elissa", "artist") or "180931"
 track_id = get_first_track(f"songs/getArtistSongs/{artist_id}/song")
 if track_id:
     report_stream(track_id, "ARTIST", artist_id)
-    st_a, out_a = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token)
+    st_a, out_a = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
     print("  claim ARTIST_FAN_STREAMING ->", st_a, out_a[:200])
 
 print("\n=== Testing كبسولة العربي (PLAYLIST_FAN_STREAMING) ===")
@@ -112,11 +147,11 @@ if pl_id:
     pl_track = get_first_track(f"songs/getPlaylistsSongs/{pl_id}")
     if pl_track:
         report_stream(pl_track, "PLAYLIST", pl_id)
-        st_p, out_p = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, token=token)
+        st_p, out_p = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
         print("  claim PLAYLIST_FAN_STREAMING ->", st_p, out_p[:200])
 
 print("\n=== Checking Achievements again ===")
-st, out = req("GET", "user/v3/loyalty/achievements", token=token)
+st, out = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
 for cat in json.loads(out).get("badges", []):
     for b in cat.get("badges", []):
         if b.get("id") in ("ARTIST_FAN_STREAMING", "PLAYLIST_FAN_STREAMING"):
