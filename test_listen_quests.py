@@ -1,6 +1,7 @@
 import json
 import os
 import uuid
+import datetime
 import urllib.request
 import urllib.error
 
@@ -16,7 +17,7 @@ def load_session():
             pass
     return None
 
-def req(method, path, body=None, token=None, dev_id=None, tg_token=None):
+def req(method, path, body=None, token=None, dev_id=None):
     url = path if path.startswith("http") else BASE + path
     dev = dev_id or "1234567890abcdef"
     headers = {
@@ -35,8 +36,6 @@ def req(method, path, body=None, token=None, dev_id=None, tg_token=None):
     if token:
         headers["Authorization"] = f"Bearer {token}"
         headers["Access-Token"] = token
-    if tg_token:
-        headers["TG-Token"] = tg_token
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
@@ -54,34 +53,59 @@ if not sess or not sess.get("token"):
 token = sess["token"]
 DEV_ID = sess["dev_id"]
 
-entry = {
-    "TrackId": "192423235",
-    "Source": "ARTIST",
-    "SourceId": "180931",
-    "Seconds": "35",
-    "Guid": str(uuid.uuid4()),
-    "FileSource": "ONLINE",
-    "LogPlayType": "FULL",
-    "AudioQuality": "high",
-    "description": "",
-    "recommendationId": "",
+now_iso = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+batch_body = {
+    "logList": [
+        {
+            "dateTime": now_iso,
+            "log": {
+                "TrackId": "192423235",
+                "Source": "ARTIST",
+                "SourceId": 180931,
+                "Seconds": "35",
+                "Guid": str(uuid.uuid4()),
+                "FileSource": "ONLINE",
+                "LogPlayType": "FULL",
+                "AudioQuality": "high",
+                "Country": "EG",
+                "Latitude": 30.0444,
+                "Longitude": 31.2357,
+                "description": "",
+                "recommendationId": "",
+            },
+        },
+        {
+            "dateTime": now_iso,
+            "log": {
+                "TrackId": "355012633",
+                "Source": "PLAYLIST",
+                "SourceId": 5764333,
+                "Seconds": "35",
+                "Guid": str(uuid.uuid4()),
+                "FileSource": "ONLINE",
+                "LogPlayType": "FULL",
+                "AudioQuality": "high",
+                "Country": "EG",
+                "Latitude": 30.0444,
+                "Longitude": 31.2357,
+                "description": "",
+                "recommendationId": "",
+            },
+        },
+    ]
 }
 
-print("=== Testing reportSongStreaming variants ===")
-for label, path, body in [
-    ("v1 + api_token", f"streaming/reportSongStreaming/192423235?api_token={token}", entry),
-    ("v2 batch", "streamingV2/reportSongStreamingV2", {"logList": [dict(entry, Country="EG", Latitude=30.0, Longitude=31.2, SourceId=180931)]}),
-    ("v2 batch + api_token", f"streamingV2/reportSongStreamingV2?api_token={token}", {"logList": [dict(entry, Country="EG", Latitude=30.0, Longitude=31.2, SourceId=180931)]}),
-]:
-    st, out = req("POST", path, body, token=token, dev_id=DEV_ID)
-    print(f"  {label} -> {st}: {out[:250]}")
+print("=== Testing streamingV2/reportSongStreamingV2 with LogWithTimestamp ===")
+st, out = req("POST", "streamingV2/reportSongStreamingV2", batch_body, token=token, dev_id=DEV_ID)
+print(f"  v2 batch -> {st}: {out[:300]}")
 
-print("\n=== Testing claim ARTIST_FAN_STREAMING ===")
-st_a, out_a = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
-print("  claim ->", st_a, out_a[:200])
+for qid in ("ARTIST_FAN_STREAMING", "PLAYLIST_FAN_STREAMING"):
+    st_c, out_c = req("POST", f"loyalty/action/{qid}", {"actionId": qid}, token=token, dev_id=DEV_ID)
+    print(f"  claim {qid} -> {st_c}: {out_c[:200]}")
 
-st, out = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
-for cat in json.loads(out).get("badges", []):
+st_a, out_a = req("GET", "user/v3/loyalty/achievements", token=token, dev_id=DEV_ID)
+for cat in json.loads(out_a).get("badges", []):
     for b in cat.get("badges", []):
         if b.get("id") in ("ARTIST_FAN_STREAMING", "PLAYLIST_FAN_STREAMING"):
             print(" ", b.get("id"), "-> rewarded:", b.get("rewarded"))
