@@ -67,7 +67,7 @@ if token:
             token = None
 
 if not token:
-    phone = input("Phone (e.g. 01157332632): ").strip()
+    phone = input("Phone [01157332632]: ").strip() or "01157332632"
     if phone.startswith("0") and len(phone) == 11:
         phone = "20" + phone[1:]
     st, out = req("POST", "Dlogin/sendCode", {"dial": phone}, dev_id=DEV_ID)
