@@ -9,5 +9,6 @@ class TwistApp : Application() {
         super.onCreate()
         NotificationHelper.ensureChannels(this)
         DailyAutoClaimWorker.scheduleNext5Am(this)
+        DailyAutoClaimWorker.catchUpIfMissedToday(this)
     }
 }

@@ -54,12 +54,34 @@ object OtaUpdater {
                 OtaReleaseInfo(
                     versionName = tag,
                     downloadUrl = apkUrl,
-                    releaseNotes = json.optString("body").ifBlank { "New update v$tag available" }
+                    releaseNotes = formatReleaseNotes(json.optString("body"), tag)
                 )
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun formatReleaseNotes(raw: String, tag: String): String {
+        if (raw.isBlank()) return "New update v$tag available"
+        val cleaned = raw.lines()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotBlank() &&
+                    !line.startsWith("**Full Changelog**", ignoreCase = true) &&
+                    !line.startsWith("## What's Changed", ignoreCase = true) &&
+                    !line.startsWith("<!--")
+            }
+            .map { line ->
+                var s = line
+                s = s.replace(Regex("""^#+\s*"""), "")
+                s = s.replace(Regex("""^[-*]\s+"""), "• ")
+                s = s.replace(Regex("""\s+by\s+@\S+\s+in\s+https?://\S+"""), "")
+                s = s.replace("**", "")
+                s.trim()
+            }
+            .filter { it.isNotBlank() }
+        return if (cleaned.isEmpty()) "New update v$tag available" else cleaned.joinToString("\n")
     }
 
     fun isNewerVersion(remote: String, local: String): Boolean {

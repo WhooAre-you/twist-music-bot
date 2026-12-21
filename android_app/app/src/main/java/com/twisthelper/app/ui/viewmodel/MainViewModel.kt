@@ -518,7 +518,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAutoClaim5Am() {
         val updated = sm.updateSettings { it.copy(autoClaimEnabled = !it.autoClaimEnabled) }
         _ui.value = _ui.value.copy(settings = updated)
-        DailyAutoClaimWorker.scheduleNext5Am(getApplication())
+        DailyAutoClaimWorker.scheduleNext5Am(getApplication(), forceReplace = true)
     }
 
     fun switchAccount(phone: String) {
