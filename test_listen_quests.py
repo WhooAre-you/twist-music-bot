@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import uuid
 import urllib.request
 import urllib.error
@@ -8,17 +9,8 @@ BASE = "https://api.twistmena.com/music/"
 SESSION_FILE = "twist_session.json"
 
 def load_session():
-    if os.path.exists(SESSION_FILE):
-        try:
-            with open(SESSION_FILE, "r") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return None
-
-def save_session(sess):
-    with open(SESSION_FILE, "w") as f:
-        json.dump(sess, f)
+    with open(SESSION_FILE, "r") as f:
+        return json.load(f)
 
 def req(method, path, body=None, token=None, dev_id=None, tg_token=None, tg_refresh=None):
     url = path if path.startswith("http") else BASE + path
@@ -55,67 +47,56 @@ def req(method, path, body=None, token=None, dev_id=None, tg_token=None, tg_refr
         return 0, str(e)
 
 sess = load_session()
-if not sess or not sess.get("tg_token"):
-    DEV_ID = (sess or {}).get("dev_id") or uuid.uuid4().hex[:16]
-    phone = input("Phone [01157332632]: ").strip() or "01157332632"
-    if phone.startswith("0") and len(phone) == 11:
-        phone = "20" + phone[1:]
-    st, out = req("POST", "Dlogin/sendCode", {"dial": phone}, dev_id=DEV_ID)
-    if st != 200:
-        print("sendCode failed:", st, out)
-        raise SystemExit(1)
-    otp = input("OTP: ").strip()
-    st, out = req("POST", "Dlogin/verify", {"dial": phone, "verifyCode": otp}, dev_id=DEV_ID)
-    if st != 200:
-        print("verify failed:", st, out)
-        raise SystemExit(1)
-    j = json.loads(out)
-    sess = {
-        "token": j.get("accessToken") or j.get("token"),
-        "refresh_token": j.get("refreshToken", ""),
-        "tg_token": j.get("tgToken", ""),
-        "tg_refresh": j.get("tgRefreshToken", ""),
-        "dev_id": j.get("tgDeviceId") or DEV_ID,
-    }
-    save_session(sess)
-    print("Saved full session! tg_token len:", len(sess["tg_token"]))
-
 token = sess["token"]
 tg_token = sess["tg_token"]
 tg_refresh = sess.get("tg_refresh", "")
 DEV_ID = sess["dev_id"]
 
-print("\n=== 1. getSongStreamingURL with TG-Token ===")
-st_u, out_u = req(
-    "POST",
-    "streaming/getSongStreamingURL",
-    {"trackId": "192423235", "audioQuality": "high"},
-    token=token, dev_id=DEV_ID, tg_token=tg_token, tg_refresh=tg_refresh
-)
-print(f"getSongStreamingURL -> {st_u}: {out_u[:250]}")
+# 1. Get a real Elissa track from artist/getArtistReleases/180931/singles or getSongDetailsByID
+elissa_track = None
+for path in ["artist/getArtistReleases/180931/singles", "artist/getArtistDetails/180931"]:
+    st, out = req("GET", path, token=token, dev_id=DEV_ID, tg_token=tg_token, tg_refresh=tg_refresh)
+    print(f"{path} -> {st}: {out[:250]}")
+    if st == 200:
+        j = json.loads(out)
+        arr = j if isinstance(j, list) else (j.get("data") or j.get("items") or j.get("singles") or j.get("tracks") or j.get("songs") or [])
+        if isinstance(arr, list) and arr:
+            first = arr[0]
+            elissa_track = str(first.get("id") or first.get("trackId") or "")
+            if elissa_track:
+                print("Picked Elissa track:", elissa_track, first.get("title") or first.get("name"))
+                break
 
-print("\n=== 2. reportSongStreaming with TG-Token ===")
-body = {
-    "TrackId": "192423235",
-    "Source": "Queue",
-    "SourceId": "0",
-    "Seconds": "30",
-    "Guid": str(uuid.uuid4()),
-    "FileSource": "Stream",
-    "LogPlayType": "Progress",
-    "AudioQuality": "high",
-    "description": "",
-    "recommendationId": "",
-}
-st_r, out_r = req(
-    "POST",
-    "streaming/reportSongStreaming/192423235",
-    body,
-    token=token, dev_id=DEV_ID, tg_token=tg_token, tg_refresh=tg_refresh
-)
-print(f"reportSongStreaming -> {st_r}: {out_r[:250]}")
+if not elissa_track:
+    # Verify who owns 192423235
+    st_s, out_s = req("GET", "songs/getSongDetailsByID/192423235", token=token, dev_id=DEV_ID, tg_token=tg_token)
+    print("song 192423235 ->", st_s, out_s[:250])
+    elissa_track = "192423235"
 
-print("\n=== 3. Claim ARTIST_FAN_STREAMING ===")
+guid = str(uuid.uuid4())
+for play_type, sec in [("Start", "0"), ("Progress", "30"), ("End", "180")]:
+    body = {
+        "TrackId": elissa_track,
+        "Source": "Artist",
+        "SourceId": "180931",
+        "Seconds": sec,
+        "Guid": guid,
+        "FileSource": "Stream",
+        "LogPlayType": play_type,
+        "AudioQuality": "high",
+        "description": "",
+        "recommendationId": "",
+    }
+    st_r, out_r = req(
+        "POST",
+        f"streaming/reportSongStreaming/{elissa_track}",
+        body,
+        token=token, dev_id=DEV_ID, tg_token=tg_token, tg_refresh=tg_refresh
+    )
+    print(f"report({play_type}, {sec}s) -> {st_r}: {out_r[:150]}")
+    time.sleep(1)
+
+time.sleep(2)
 st_c, out_c = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"}, token=token, dev_id=DEV_ID)
 print(f"claim -> {st_c}: {out_c[:200]}")
 
