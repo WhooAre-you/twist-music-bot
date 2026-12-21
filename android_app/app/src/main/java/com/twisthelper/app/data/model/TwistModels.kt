@@ -35,7 +35,9 @@ data class QuestItem(
     val cadence: QuestCadence,
     val activeImageUrl: String? = null,
     val inactiveImageUrl: String? = null,
-    val locked: Boolean = false
+    val locked: Boolean = false,
+    val description: String = "",
+    val deepLink: String = ""
 )
 
 data class CheckInSlot(

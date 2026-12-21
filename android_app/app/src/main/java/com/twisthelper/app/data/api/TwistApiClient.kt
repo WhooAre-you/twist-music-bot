@@ -368,7 +368,9 @@ object TwistApiClient {
                                 cadence = targetCadence,
                                 activeImageUrl = imgs?.optString("active"),
                                 inactiveImageUrl = imgs?.optString("inactive"),
-                                locked = b.optBoolean("locked", false)
+                                locked = b.optBoolean("locked", false),
+                                description = b.optString("description", ""),
+                                deepLink = b.optString("deepLink", "")
                             )
                             when (targetCadence) {
                                 QuestCadence.ONE_TIME -> oneTime.add(item)
@@ -478,127 +480,142 @@ object TwistApiClient {
         account: AccountSession,
         lang: String = "en"
     ): ApiResult<TaskRunStatus> = withContext(Dispatchers.IO) {
-        val rawTitle = quest.title
-        val quotedMatch = Regex("""["“'«]([^"”'»]+)["”'»]""").find(rawTitle)
-        val query = quotedMatch?.groupValues?.get(1)?.trim()
-            ?: rawTitle.replace(Regex("""(?i)\b(listen to|playlist|artist|استمع إلى|قائمة تشغيل)\b"""), "").trim()
-        val isPlaylist = rawTitle.contains("playlist", ignoreCase = true) || rawTitle.contains("قائمة")
+        val target = resolveListenTarget(quest, account, lang)
+        if (target != null) {
+            val (sourceType, sourceId) = target
+            val countMatch = Regex("""(\d+)\s*tracks?""", RegexOption.IGNORE_CASE).find(quest.description)
+            val neededTracks = countMatch?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 10)
+                ?: if (quest.id.contains("ARTIST", ignoreCase = true) || sourceType == "Artist") 5 else 1
 
-        if (query.isNotBlank()) {
-            val target = findTrackForQuery(query, isPlaylist, account, lang)
-            if (target != null) {
-                val (trackId, sourceType, sourceId) = target
-                reportSongStreaming(trackId, sourceType, sourceId, account, lang)
-                kotlinx.coroutines.delay(1000)
+            val trackIds = fetchTracksForTarget(sourceType, sourceId, neededTracks, account, lang)
+            for (tid in trackIds.take(neededTracks)) {
+                val guid = UUID.randomUUID().toString()
+                for ((playType, sec) in listOf("Start" to "0", "Progress" to "30", "End" to "180")) {
+                    reportSongStreaming(tid, sourceType, sourceId, playType, sec, guid, account, lang)
+                    kotlinx.coroutines.delay(300)
+                }
             }
+            kotlinx.coroutines.delay(1000)
         }
         completeSingleTask(quest.id, account, lang)
     }
 
-    private fun findTrackForQuery(
-        query: String,
-        preferPlaylist: Boolean,
+    private fun resolveListenTarget(
+        quest: QuestItem,
         account: AccountSession,
         lang: String
-    ): Triple<String, String, String>? {
+    ): Pair<String, String>? {
+        // 1. Prefer exact ID from deepLink (e.g. .../play/artist/180931 or .../play/playlist/5764333)
+        Regex("""/artist/(\d+)""", RegexOption.IGNORE_CASE).find(quest.deepLink)?.let {
+            return "Artist" to it.groupValues[1]
+        }
+        Regex("""/playlist/(\d+)""", RegexOption.IGNORE_CASE).find(quest.deepLink)?.let {
+            return "Playlist" to it.groupValues[1]
+        }
+
+        // 2. Fallback: search/search recipeResults
+        val rawTitle = quest.title
+        val quotedMatch = Regex("""["“'«]([^"”'»]+)["”'»]""").find(rawTitle)
+        val query = quotedMatch?.groupValues?.get(1)?.trim()
+            ?: rawTitle.replace(Regex("""(?i)\b(listen to|playlist|artist|استمع إلى|قائمة تشغيل)\b"""), "").trim()
+        if (query.isBlank()) return null
+
+        val preferPlaylist = rawTitle.contains("playlist", ignoreCase = true) || rawTitle.contains("قائمة")
+        val wantType = if (preferPlaylist) "playlist" else "artist"
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val searchUrls = listOf(
-            "${baseUrl}search/catalog-search?query=$encoded&limit=5",
-            "${baseUrl}search/search?query=$encoded&limit=5"
-        )
-        for (url in searchUrls) {
-            try {
-                val req = buildHeaders(account.deviceId, account.accessToken, lang).url(url).get().build()
-                var found: Triple<String, String, String>? = null
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val root = JSONObject(resp.body?.string().orEmpty())
-                    val dataObj = root.optJSONObject("data") ?: root
-
-                    if (preferPlaylist) {
-                        val playlists = dataObj.optJSONArray("playlists")
-                            ?: dataObj.optJSONObject("playlists")?.optJSONArray("data")
-                        val plId = playlists?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-                        if (plId != null) {
-                            val trackId = fetchFirstTrackId("${baseUrl}songs/getPlaylistsSongs/$plId", account, lang)
-                            if (trackId != null) {
-                                found = Triple(trackId, "PLAYLIST", plId)
-                                return@use
-                            }
-                        }
-                    }
-
-                    val artists = dataObj.optJSONArray("artists")
-                        ?: dataObj.optJSONObject("artists")?.optJSONArray("data")
-                    val artistId = artists?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-                    if (artistId != null) {
-                        val trackId = fetchFirstTrackId("${baseUrl}songs/getArtistSongs/$artistId/song", account, lang)
-                        if (trackId != null) {
-                            found = Triple(trackId, "ARTIST", artistId)
-                            return@use
-                        }
-                    }
-
-                    val songs = dataObj.optJSONArray("songs")
-                        ?: dataObj.optJSONArray("tracks")
-                        ?: dataObj.optJSONObject("songs")?.optJSONArray("data")
-                    val songId = songs?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-                    if (songId != null) {
-                        found = Triple(songId, "SEARCH", songId)
+        return try {
+            val req = buildHeaders(account.deviceId, account.accessToken, lang)
+                .url("${baseUrl}search/search?query=$encoded&limit=10")
+                .get()
+                .build()
+            var result: Pair<String, String>? = null
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("recipeResults") ?: return@use
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    val t = item.optString("type")
+                    val id = item.optString("id")
+                    if (t.equals(wantType, ignoreCase = true) && id.isNotBlank()) {
+                        result = (if (preferPlaylist) "Playlist" else "Artist") to id
                         return@use
                     }
                 }
-                if (found != null) return found
-            } catch (_: Exception) {
             }
+            result
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
-    private fun fetchFirstTrackId(url: String, account: AccountSession, lang: String): String? {
-        return try {
-            val req = buildHeaders(account.deviceId, account.accessToken, lang).url(url).get().build()
+    private fun fetchTracksForTarget(
+        sourceType: String,
+        sourceId: String,
+        limit: Int,
+        account: AccountSession,
+        lang: String
+    ): List<String> {
+        val url = if (sourceType == "Playlist") {
+            "${baseUrl}songs/getPlaylistsSongs/$sourceId"
+        } else {
+            "${baseUrl}songs/getArtistSongs/$sourceId/song?sortBy=POPULARITY&sortOrder=DESC&needCounter=false&offset=0&limit=${limit.coerceAtLeast(10)}&explicit=true"
+        }
+        val ids = mutableListOf<String>()
+        try {
+            val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+                .url(url)
+                .get()
+                .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) return ids
                 val txt = resp.body?.string().orEmpty().trim()
                 val arr = if (txt.startsWith("[")) JSONArray(txt) else {
                     val obj = JSONObject(txt)
-                    obj.optJSONArray("data")
+                    obj.optJSONArray("items")
+                        ?: obj.optJSONArray("data")
                         ?: obj.optJSONArray("songs")
                         ?: obj.optJSONArray("tracks")
                         ?: JSONArray()
                 }
-                if (arr.length() > 0) {
-                    val first = arr.getJSONObject(0)
-                    first.optString("id").ifBlank { first.optString("trackId") }.takeIf { it.isNotBlank() }
-                } else null
+                for (i in 0 until arr.length()) {
+                    val elem = arr.optJSONObject(i) ?: continue
+                    val songObj = elem.optJSONObject("song") ?: elem.optJSONObject("track") ?: elem
+                    val tid = songObj.optString("id").ifBlank { songObj.optString("trackId") }
+                    if (tid.isNotBlank() && tid !in ids) {
+                        ids.add(tid)
+                    }
+                }
             }
         } catch (_: Exception) {
-            null
         }
+        return ids
     }
 
     private fun reportSongStreaming(
         trackId: String,
         source: String,
         sourceId: String,
+        playType: String,
+        seconds: String,
+        guid: String,
         account: AccountSession,
         lang: String
     ): Boolean {
         val body = JSONObject()
-            .put("trackId", trackId)
-            .put("source", source)
-            .put("sourceId", sourceId)
-            .put("seconds", "35")
-            .put("guid", UUID.randomUUID().toString())
-            .put("fileSource", "ONLINE")
-            .put("logPlayType", "FULL")
-            .put("audioQuality", "HIGH")
+            .put("TrackId", trackId)
+            .put("Source", source)
+            .put("SourceId", sourceId)
+            .put("Seconds", seconds)
+            .put("Guid", guid)
+            .put("FileSource", "Stream")
+            .put("LogPlayType", playType)
+            .put("AudioQuality", "high")
             .put("description", "")
             .put("recommendationId", "")
             .toString()
             .toRequestBody(JSON_MEDIA)
-        val req = buildHeaders(account.deviceId, account.accessToken, lang)
+        val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+            .header("DEVICE_TOKEN", account.deviceId)
             .url("${baseUrl}streaming/reportSongStreaming/$trackId")
             .post(body)
             .build()
