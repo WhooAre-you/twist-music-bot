@@ -53,7 +53,7 @@ for cat in json.loads(out_a).get("badges", []):
             if b.get("deepLink") and "/playlist/" in b.get("deepLink"):
                 pl_id = b["deepLink"].split("/playlist/")[-1].split("/")[0].split("?")[0]
 
-st_p, out_p = req("GET", f"songs/getPlaylistsSongs/{pl_id}", use_tg=True)
+st_p, out_p = req("GET", f"songs/getPlaylistsSongs/{pl_id}", use_tg=False)
 print(f"getPlaylistsSongs({pl_id}) ->", st_p)
 tracks = []
 if st_p == 200:
