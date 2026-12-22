@@ -33,53 +33,41 @@ def req(method, path, body=None, use_tg=False):
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", errors="replace")
 
-# Check current state of PLAYLIST_FAN_STREAMING
-st_a, out_a = req("GET", "user/v3/loyalty/achievements")
-print("achievements ->", st_a)
-if st_a in (401, 403) and sess.get("refresh_token"):
-    st_r, out_r = req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]})
-    if st_r == 200:
-        token = json.loads(out_r).get("accessToken") or token
+print("=== 1. Refreshing tokens via mondia/getToken ===")
+st_r, out_r = req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]}, use_tg=True)
+print("mondia/getToken ->", st_r, "keys:", list(json.loads(out_r).keys()) if st_r == 200 else out_r[:200])
+if st_r == 200:
+    jr = json.loads(out_r)
+    print("raw response (masked):", {k: (str(v)[:18] + "..." if v else v) for k, v in jr.items()})
+    new_tg = jr.get("tgAccessToken") or jr.get("tgToken") or ""
+    if new_tg:
+        tg_token = new_tg
+        sess["tg_token"] = new_tg
+    if jr.get("tgRefreshToken"):
+        tg_refresh = jr["tgRefreshToken"]
+        sess["tg_refresh"] = tg_refresh
+    if jr.get("accessToken"):
+        token = jr["accessToken"]
         sess["token"] = token
-        with open("twist_session.json", "w") as f:
-            json.dump(sess, f)
-        st_a, out_a = req("GET", "user/v3/loyalty/achievements")
+    if jr.get("refreshToken"):
+        sess["refresh_token"] = jr["refreshToken"]
+    with open("twist_session.json", "w") as f:
+        json.dump(sess, f)
 
-pl_id = "5764333"
-for cat in json.loads(out_a).get("badges", []):
-    for b in cat.get("badges", []):
-        if b.get("id") == "PLAYLIST_FAN_STREAMING":
-            print("BEFORE:", b.get("title"), "| rewarded:", b.get("rewarded"), "| deepLink:", b.get("deepLink"))
-            if b.get("deepLink") and "/playlist/" in b.get("deepLink"):
-                pl_id = b["deepLink"].split("/playlist/")[-1].split("/")[0].split("?")[0]
+print("\n=== 2. Testing reportSongStreaming on 355012633 ===")
+guid = str(uuid.uuid4())
+for play_type, sec in [("Start", "0"), ("Progress", "30"), ("End", "180")]:
+    body = {
+        "TrackId": "355012633", "Source": "Playlist", "SourceId": "5764333", "Seconds": sec,
+        "Guid": guid, "FileSource": "Stream", "LogPlayType": play_type, "AudioQuality": "high",
+        "description": "", "recommendationId": "",
+    }
+    st_s, out_s = req("POST", "streaming/reportSongStreaming/355012633", body, use_tg=True)
+    print(f"  report({play_type}) -> {st_s}: {out_s[:120]}")
+    time.sleep(0.3)
 
-st_p, out_p = req("GET", f"songs/getPlaylistsSongs/{pl_id}", use_tg=False)
-print(f"getPlaylistsSongs({pl_id}) ->", st_p)
-tracks = []
-if st_p == 200:
-    for item in json.loads(out_p).get("items", []):
-        song = item.get("song") or item.get("track") or item
-        tid = str(song.get("id") or song.get("trackId") or "")
-        if tid:
-            tracks.append(tid)
-print("Found playlist tracks:", len(tracks), "first:", tracks[:3])
-
-if tracks:
-    tid = tracks[0]
-    guid = str(uuid.uuid4())
-    for play_type, sec in [("Start", "0"), ("Progress", "30"), ("End", "180")]:
-        body = {
-            "TrackId": tid, "Source": "Playlist", "SourceId": pl_id, "Seconds": sec,
-            "Guid": guid, "FileSource": "Stream", "LogPlayType": play_type, "AudioQuality": "high",
-            "description": "", "recommendationId": "",
-        }
-        st_r, out_r = req("POST", f"streaming/reportSongStreaming/{tid}", body, use_tg=True)
-        print(f"  report({tid}, {play_type}) -> {st_r}: {out_r[:120]}")
-        time.sleep(0.4)
-
-time.sleep(1)
 st_c, out_c = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"})
-print("claim PLAYLIST_FAN_STREAMING ->", st_c, out_c[:150])
+print("claim ->", st_c, out_c[:150])
 
 _, out_a2 = req("GET", "user/v3/loyalty/achievements")
 for cat in json.loads(out_a2).get("badges", []):
