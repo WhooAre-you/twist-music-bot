@@ -491,7 +491,16 @@ object TwistApiClient {
             for (tid in trackIds.take(neededTracks)) {
                 val guid = UUID.randomUUID().toString()
                 for ((playType, sec) in listOf("Start" to "0", "Progress" to "30", "End" to "180")) {
-                    reportSongStreaming(tid, sourceType, sourceId, playType, sec, guid, account, lang)
+                    val stCode = reportSongStreaming(tid, sourceType, sourceId, playType, sec, guid, account, lang)
+                    if (stCode == 401 || stCode == 403) {
+                        return@withContext ApiResult(
+                            false,
+                            data = TaskRunStatus.FAILED,
+                            unauthorized = true,
+                            statusCode = stCode,
+                            error = "Streaming auth expired ($stCode)"
+                        )
+                    }
                     kotlinx.coroutines.delay(300)
                 }
             }
@@ -562,7 +571,7 @@ object TwistApiClient {
         }
         val ids = mutableListOf<String>()
         try {
-            val req = buildHeaders(account.deviceId, account.accessToken, lang, account.tgToken)
+            val req = buildHeaders(account.deviceId, account.accessToken, lang)
                 .url(url)
                 .get()
                 .build()
@@ -600,7 +609,7 @@ object TwistApiClient {
         guid: String,
         account: AccountSession,
         lang: String
-    ): Boolean {
+    ): Int {
         val body = JSONObject()
             .put("TrackId", trackId)
             .put("Source", source)
@@ -620,9 +629,9 @@ object TwistApiClient {
             .post(body)
             .build()
         return try {
-            client.newCall(req).execute().use { it.isSuccessful }
+            client.newCall(req).execute().use { it.code }
         } catch (_: Exception) {
-            false
+            0
         }
     }
 
