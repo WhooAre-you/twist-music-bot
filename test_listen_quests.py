@@ -33,41 +33,56 @@ def req(method, path, body=None, use_tg=False):
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", errors="replace")
 
-st, out = req(
-    "GET",
-    "songs/getArtistSongs/180931/song?sortBy=POPULARITY&sortOrder=DESC&needCounter=false&offset=0&limit=10&explicit=true",
-    use_tg=True
-)
-print("getArtistSongs ->", st, out[:200])
-tracks = []
-if st == 200:
-    j = json.loads(out)
-    arr = j if isinstance(j, list) else (j.get("data") or j.get("items") or j.get("songs") or j.get("tracks") or [])
-    for item in arr:
-        tid = str(item.get("id") or item.get("trackId") or "")
-        if tid and tid not in tracks:
-            tracks.append(tid)
-            print("  Elissa track:", tid, item.get("title") or item.get("name"))
+# Check current state of PLAYLIST_FAN_STREAMING
+st_a, out_a = req("GET", "user/v3/loyalty/achievements")
+print("achievements ->", st_a)
+if st_a in (401, 403) and sess.get("refresh_token"):
+    st_r, out_r = req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]})
+    if st_r == 200:
+        token = json.loads(out_r).get("accessToken") or token
+        sess["token"] = token
+        with open("twist_session.json", "w") as f:
+            json.dump(sess, f)
+        st_a, out_a = req("GET", "user/v3/loyalty/achievements")
 
-print("Total Elissa tracks:", len(tracks))
-for idx, tid in enumerate(tracks[:5], 1):
+pl_id = "5764333"
+for cat in json.loads(out_a).get("badges", []):
+    for b in cat.get("badges", []):
+        if b.get("id") == "PLAYLIST_FAN_STREAMING":
+            print("BEFORE:", b.get("title"), "| rewarded:", b.get("rewarded"), "| deepLink:", b.get("deepLink"))
+            if b.get("deepLink") and "/playlist/" in b.get("deepLink"):
+                pl_id = b["deepLink"].split("/playlist/")[-1].split("/")[0].split("?")[0]
+
+st_p, out_p = req("GET", f"songs/getPlaylistsSongs/{pl_id}", use_tg=True)
+print(f"getPlaylistsSongs({pl_id}) ->", st_p)
+tracks = []
+if st_p == 200:
+    for item in json.loads(out_p).get("items", []):
+        song = item.get("song") or item.get("track") or item
+        tid = str(song.get("id") or song.get("trackId") or "")
+        if tid:
+            tracks.append(tid)
+print("Found playlist tracks:", len(tracks), "first:", tracks[:3])
+
+if tracks:
+    tid = tracks[0]
     guid = str(uuid.uuid4())
     for play_type, sec in [("Start", "0"), ("Progress", "30"), ("End", "180")]:
         body = {
-            "TrackId": tid, "Source": "Artist", "SourceId": "180931", "Seconds": sec,
+            "TrackId": tid, "Source": "Playlist", "SourceId": pl_id, "Seconds": sec,
             "Guid": guid, "FileSource": "Stream", "LogPlayType": play_type, "AudioQuality": "high",
             "description": "", "recommendationId": "",
         }
         st_r, out_r = req("POST", f"streaming/reportSongStreaming/{tid}", body, use_tg=True)
-        print(f"  [{idx}/5] {tid} {play_type} -> {st_r}: {out_r[:60]}")
-        time.sleep(0.3)
+        print(f"  report({tid}, {play_type}) -> {st_r}: {out_r[:120]}")
+        time.sleep(0.4)
 
 time.sleep(1)
-st_c, out_c = req("POST", "loyalty/action/ARTIST_FAN_STREAMING", {"actionId": "ARTIST_FAN_STREAMING"})
-print("claim ARTIST_FAN_STREAMING ->", st_c, out_c[:150])
+st_c, out_c = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"})
+print("claim PLAYLIST_FAN_STREAMING ->", st_c, out_c[:150])
 
-_, out_a = req("GET", "user/v3/loyalty/achievements")
-for cat in json.loads(out_a).get("badges", []):
+_, out_a2 = req("GET", "user/v3/loyalty/achievements")
+for cat in json.loads(out_a2).get("badges", []):
     for b in cat.get("badges", []):
-        if b.get("id") == "ARTIST_FAN_STREAMING":
-            print("ARTIST_FAN_STREAMING -> rewarded:", b.get("rewarded"))
+        if b.get("id") == "PLAYLIST_FAN_STREAMING":
+            print("AFTER: rewarded ->", b.get("rewarded"))
