@@ -207,7 +207,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val (achRes, pkgRes, histRes) = coroutineScope {
                 val a = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getAchievements(it, lang) } }
                 val p = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getRedeemPackages(it, lang) } }
-                val h = async { TwistApiClient.withValidSession(latestAcc, sm) { TwistApiClient.getHistory(it, lang, maxPages = 10) } }
+                val h = async {
+                    TwistApiClient.withValidSession(latestAcc, sm) {
+                        TwistApiClient.getHistory(
+                            it,
+                            lang,
+                            maxPages = 80,
+                            stopBeforeMillis = startOfCurrentMonthMillis()
+                        )
+                    }
+                }
                 Triple(a.await(), p.await(), h.await())
             }
 
@@ -464,6 +473,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return match.groupValues[1].toIntOrNull() ?: 0
             }
             return 0
+        }
+
+        fun startOfCurrentMonthMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+            val cal = java.util.Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(java.util.Calendar.DAY_OF_MONTH, 1)
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            return cal.timeInMillis
         }
 
         fun computeMonthlyUnits(

@@ -49,4 +49,16 @@ class TwistUtilsTest {
         assertEquals(1250, summary.remainingUnits)
         assertEquals(2, summary.redemptionCount)
     }
+
+    @Test
+    fun startOfCurrentMonthMillis_resetsToFirstDayMidnight() {
+        val now = 1766300000000L // Dec 21, 2025
+        val start = MainViewModel.startOfCurrentMonthMillis(now)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = start }
+        assertEquals(1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(0, cal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(0, cal.get(java.util.Calendar.MINUTE))
+        assertEquals(0, cal.get(java.util.Calendar.SECOND))
+        assertTrue(start <= now)
+    }
 }

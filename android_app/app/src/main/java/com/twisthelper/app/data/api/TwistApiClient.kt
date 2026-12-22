@@ -841,7 +841,8 @@ object TwistApiClient {
         account: AccountSession,
         lang: String = "en",
         maxPages: Int = 3,
-        startToken: String? = null
+        startToken: String? = null,
+        stopBeforeMillis: Long? = null
     ): ApiResult<HistoryPageResult> =
         withContext(Dispatchers.IO) {
             val txs = mutableListOf<HistoryTransaction>()
@@ -881,6 +882,7 @@ object TwistApiClient {
                             stopPaging = true
                             return@use
                         }
+                        var reachedCutoff = false
                         for (i in 0 until arr.length()) {
                             val item = arr.getJSONObject(i)
                             val id = item.optString("id", "$page-$i")
@@ -899,6 +901,10 @@ object TwistApiClient {
                                 direction.equals("REDEEM", ignoreCase = true) ||
                                 rawAmount < 0
 
+                            if (stopBeforeMillis != null && dateMillis in 1L until stopBeforeMillis) {
+                                reachedCutoff = true
+                            }
+
                             txs.add(
                                 HistoryTransaction(
                                     title = title,
@@ -916,6 +922,9 @@ object TwistApiClient {
                             stopPaging = true
                         } else {
                             nextToken = tokenFromResp
+                            if (reachedCutoff) {
+                                stopPaging = true
+                            }
                         }
                     }
                     if (stopPaging) break
