@@ -210,18 +210,30 @@ object TwistApiClient {
             .put("refresh_token", account.refreshToken)
             .toString()
             .toRequestBody(JSON_MEDIA)
-        val req = buildHeaders(account.deviceId).url("${baseUrl}mondia/getToken").post(body).build()
+        val req = buildHeaders(account.deviceId, tgToken = account.tgToken)
+            .header("deadToken", account.accessToken)
+            .header("Access-Token", account.accessToken)
+            .url("${baseUrl}mondia/getToken")
+            .post(body)
+            .build()
         try {
             client.newCall(req).execute().use { resp ->
                 val txt = resp.body?.string().orEmpty()
                 val json = if (txt.isNotBlank()) JSONObject(txt) else JSONObject()
-                val newAccess = json.optString("accessToken").ifBlank { json.optString("token") }
+                val newAccess = json.optString("access_token")
+                    .ifBlank { json.optString("accessToken") }
+                    .ifBlank { json.optString("token") }
                 if (resp.isSuccessful && newAccess.isNotBlank()) {
-                    val newRefresh = json.optString("refreshToken").ifBlank { account.refreshToken }
+                    val newRefresh = json.optString("refresh_token")
+                        .ifBlank { json.optString("refreshToken") }
+                        .ifBlank { account.refreshToken }
                     val newTgToken = json.optString("tgAccessToken")
+                        .ifBlank { json.optString("tg_access_token") }
                         .ifBlank { json.optString("tgToken") }
                         .ifBlank { account.tgToken }
-                    val newDeviceId = json.optString("tgDeviceId").ifBlank { account.deviceId }
+                    val newDeviceId = json.optString("tgDeviceId")
+                        .ifBlank { json.optString("tg_device_id") }
+                        .ifBlank { account.deviceId }
                     return@withContext ApiResult(
                         true,
                         data = account.copy(
