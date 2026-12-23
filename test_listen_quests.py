@@ -13,6 +13,7 @@ def raw_req(method, path, body=None, extra_headers=None):
         "Content-Type": "application/json",
         "Accept": "application/json",
         "Accept-Language": "en",
+        "Platform": "android",
         "PLATFORM": "android",
         "channel": "mobileapp",
         "AppVersion": "11.9.0",
@@ -38,16 +39,20 @@ tok = sess["token"]
 tg_rt = sess.get("tg_refresh", "")
 tg_tok = sess.get("tg_token", "")
 
+full_headers = {
+    "deadToken": tok,
+    "Access-Token": tok,
+    "TG-Token": tg_tok,
+    "TG-Refresh-Token": tg_rt,
+}
+
 tests = [
-    ("camelCase grantType=token", {"grantType": "token", "refreshToken": rt}, {}),
-    ("camelCase grantType=refresh_token", {"grantType": "refresh_token", "refreshToken": rt}, {}),
-    ("snake_case + Access-Token", {"grant_type": "token", "refresh_token": rt}, {"Access-Token": tok}),
-    ("camelCase + Access-Token", {"grantType": "token", "refreshToken": rt}, {"Access-Token": tok}),
-    ("camelCase + all TG headers", {"grantType": "token", "refreshToken": rt}, {"Authorization": f"Bearer {tok}", "Access-Token": tok, "TG-Token": tg_tok, "TG-Refresh-Token": tg_rt}),
-    ("tgRefreshToken as refreshToken", {"grantType": "token", "refreshToken": tg_rt}, {}),
-    ("empty body + Authorization", {}, {"Authorization": f"Bearer {tok}", "Access-Token": tok}),
+    ("deadToken + camelCase", {"grantType": "token", "refreshToken": rt}, full_headers),
+    ("deadToken + snake_case", {"grant_type": "token", "refresh_token": rt}, full_headers),
+    ("deadToken + idToken in body", {"grantType": "token", "refreshToken": rt, "idToken": tok}, full_headers),
+    ("deadToken + grantType=refresh_token", {"grantType": "refresh_token", "refreshToken": rt}, full_headers),
 ]
 
 for name, body, hdrs in tests:
     st, out = raw_req("POST", "mondia/getToken", body, hdrs)
-    print(f"[{name}] -> {st}: {out[:220]}")
+    print(f"[{name}] -> {st}: {out[:280]}")
