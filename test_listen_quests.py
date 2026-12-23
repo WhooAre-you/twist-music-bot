@@ -34,25 +34,48 @@ def raw_req(method, path, body=None, extra_headers=None):
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", errors="replace")
 
-rt = sess["refresh_token"]
-tok = sess["token"]
-tg_rt = sess.get("tg_refresh", "")
-tg_tok = sess.get("tg_token", "")
-
-full_headers = {
-    "deadToken": tok,
-    "Access-Token": tok,
-    "TG-Token": tg_tok,
-    "TG-Refresh-Token": tg_rt,
+hdrs = {
+    "deadToken": sess["token"],
+    "Access-Token": sess["token"],
+    "TG-Token": sess.get("tg_token", ""),
+    "TG-Refresh-Token": sess.get("tg_refresh", ""),
 }
 
-tests = [
-    ("deadToken + camelCase", {"grantType": "token", "refreshToken": rt}, full_headers),
-    ("deadToken + snake_case", {"grant_type": "token", "refresh_token": rt}, full_headers),
-    ("deadToken + idToken in body", {"grantType": "token", "refreshToken": rt, "idToken": tok}, full_headers),
-    ("deadToken + grantType=refresh_token", {"grantType": "refresh_token", "refreshToken": rt}, full_headers),
-]
+st, out = raw_req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]}, hdrs)
+print("mondia/getToken ->", st)
+j = json.loads(out)
+print("KEYS:", list(j.keys()))
+for k, v in j.items():
+    s = str(v)
+    print(f"  {k}: {s[:16]}... (len={len(s)})")
 
-for name, body, hdrs in tests:
-    st, out = raw_req("POST", "mondia/getToken", body, hdrs)
-    print(f"[{name}] -> {st}: {out[:280]}")
+new_access = j.get("access_token") or j.get("accessToken") or j.get("token") or sess["token"]
+new_refresh = j.get("refresh_token") or j.get("refreshToken") or sess["refresh_token"]
+new_tg = j.get("tg_access_token") or j.get("tgAccessToken") or j.get("tg_token") or j.get("tgToken") or sess.get("tg_token", "")
+new_tg_refresh = j.get("tg_refresh_token") or j.get("tgRefreshToken") or sess.get("tg_refresh", "")
+new_dev = j.get("tg_device_id") or j.get("tgDeviceId") or sess["dev_id"]
+
+sess.update({
+    "token": new_access,
+    "refresh_token": new_refresh,
+    "tg_token": new_tg,
+    "tg_refresh": new_tg_refresh,
+    "dev_id": new_dev,
+})
+with open("twist_session.json", "w") as f:
+    json.dump(sess, f, indent=2)
+
+print("\nTesting reportSongStreaming with refreshed tokens...")
+body = {
+    "TrackId": "355012633", "Source": "Playlist", "SourceId": "5764333", "Seconds": "0",
+    "Guid": str(uuid.uuid4()), "FileSource": "Stream", "LogPlayType": "Start", "AudioQuality": "high",
+    "description": "", "recommendationId": "",
+}
+st_s, out_s = raw_req("POST", "streaming/reportSongStreaming/355012633", body, {
+    "Authorization": f"Bearer {new_access}",
+    "Access-Token": new_access,
+    "TG-Token": new_tg,
+    "TG-Refresh-Token": new_tg_refresh,
+    "DEVICE_TOKEN": new_dev,
+})
+print(f"report(Start) -> {st_s}: {out_s[:150]}")
