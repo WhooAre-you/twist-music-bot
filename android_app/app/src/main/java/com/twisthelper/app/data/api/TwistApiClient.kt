@@ -218,9 +218,18 @@ object TwistApiClient {
                 val newAccess = json.optString("accessToken").ifBlank { json.optString("token") }
                 if (resp.isSuccessful && newAccess.isNotBlank()) {
                     val newRefresh = json.optString("refreshToken").ifBlank { account.refreshToken }
+                    val newTgToken = json.optString("tgAccessToken")
+                        .ifBlank { json.optString("tgToken") }
+                        .ifBlank { account.tgToken }
+                    val newDeviceId = json.optString("tgDeviceId").ifBlank { account.deviceId }
                     return@withContext ApiResult(
                         true,
-                        data = account.copy(accessToken = newAccess, refreshToken = newRefresh),
+                        data = account.copy(
+                            deviceId = newDeviceId,
+                            accessToken = newAccess,
+                            refreshToken = newRefresh,
+                            tgToken = newTgToken
+                        ),
                         statusCode = resp.code
                     )
                 }
