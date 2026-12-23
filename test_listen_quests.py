@@ -1,30 +1,43 @@
 import json
+import os
 import time
 import uuid
 import urllib.request
 import urllib.error
 
 BASE = "https://api.twistmena.com/music/"
-with open("twist_session.json", "r") as f:
-    sess = json.load(f)
+DEFAULT_PHONE = "01157332632"
 
-token = sess["token"]
-tg_token = sess["tg_token"]
-tg_refresh = sess.get("tg_refresh", "")
-DEV_ID = sess["dev_id"]
+def normalize_phone(p):
+    p = p.strip().lstrip("+")
+    if p.startswith("01"):
+        return "2" + p
+    if p.startswith("1") and len(p) == 10:
+        return "20" + p
+    return p
 
-def req(method, path, body=None, use_tg=False):
+def raw_req(method, path, body=None, dev_id="", token="", tg_token="", tg_refresh="", send_auth=True):
     headers = {
-        "Content-Type": "application/json", "Accept": "application/json", "Accept-Language": "en",
-        "PLATFORM": "android", "channel": "mobileapp", "AppVersion": "11.9.0", "APP_VERSION": "11.9.0",
-        "DEVICE_ID": DEV_ID, "DEVICE_TOKEN": DEV_ID, "TGDeviceId": DEV_ID, "sessionId": str(uuid.uuid4()),
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Accept-Language": "en",
+        "PLATFORM": "android",
+        "channel": "mobileapp",
+        "AppVersion": "11.9.0",
+        "APP_VERSION": "11.9.0",
+        "DEVICE_ID": dev_id,
+        "DEVICE_TOKEN": dev_id,
+        "TGDeviceId": dev_id,
+        "sessionId": str(uuid.uuid4()),
         "User-Agent": "Twist/11.9.0 (Linux; Android 14; Mobile; SM-S918B)",
-        "Authorization": f"Bearer {token}", "Access-Token": token,
     }
-    if use_tg:
+    if send_auth and token:
+        headers["Authorization"] = f"Bearer {token}"
+        headers["Access-Token"] = token
+    if tg_token:
         headers["TG-Token"] = tg_token
-        if tg_refresh:
-            headers["TG-Refresh-Token"] = tg_refresh
+    if tg_refresh:
+        headers["TG-Refresh-Token"] = tg_refresh
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     try:
@@ -33,43 +46,128 @@ def req(method, path, body=None, use_tg=False):
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", errors="replace")
 
-print("=== 1. Refreshing tokens via mondia/getToken ===")
-st_r, out_r = req("POST", "mondia/getToken", {"grant_type": "token", "refresh_token": sess["refresh_token"]}, use_tg=True)
-print("mondia/getToken ->", st_r, "keys:", list(json.loads(out_r).keys()) if st_r == 200 else out_r[:200])
-if st_r == 200:
-    jr = json.loads(out_r)
-    print("raw response (masked):", {k: (str(v)[:18] + "..." if v else v) for k, v in jr.items()})
-    new_tg = jr.get("tgAccessToken") or jr.get("tgToken") or ""
-    if new_tg:
-        tg_token = new_tg
-        sess["tg_token"] = new_tg
-    if jr.get("tgRefreshToken"):
-        tg_refresh = jr["tgRefreshToken"]
-        sess["tg_refresh"] = tg_refresh
-    if jr.get("accessToken"):
-        token = jr["accessToken"]
-        sess["token"] = token
-    if jr.get("refreshToken"):
-        sess["refresh_token"] = jr["refreshToken"]
+def login_fresh():
+    dev_id = str(uuid.uuid4())
+    phone_in = input(f"Phone [{DEFAULT_PHONE}]: ").strip() or DEFAULT_PHONE
+    phone = normalize_phone(phone_in)
+    st, out = raw_req("POST", "Dlogin/sendCode", {"dial": phone}, dev_id=dev_id, send_auth=False)
+    print("sendCode ->", st, out[:150])
+    otp = input("OTP: ").strip()
+    st, out = raw_req("POST", "Dlogin/verify", {"dial": phone, "code": otp}, dev_id=dev_id, send_auth=False)
+    print("verify ->", st)
+    j = json.loads(out)
+    if st != 200 or not (j.get("accessToken") or j.get("token")):
+        print("Login failed:", out[:300])
+        raise SystemExit(1)
+    print("verify keys:", list(j.keys()))
+    sess = {
+        "dev_id": j.get("tgDeviceId") or dev_id,
+        "token": j.get("accessToken") or j.get("token") or "",
+        "refresh_token": j.get("refreshToken") or "",
+        "tg_token": j.get("tgToken") or j.get("tgAccessToken") or "",
+        "tg_refresh": j.get("tgRefreshToken") or "",
+    }
     with open("twist_session.json", "w") as f:
-        json.dump(sess, f)
+        json.dump(sess, f, indent=2)
+    print("Saved fresh twist_session.json!")
+    return sess
 
-print("\n=== 2. Testing reportSongStreaming on 355012633 ===")
+sess = None
+if os.path.exists("twist_session.json"):
+    with open("twist_session.json", "r") as f:
+        sess = json.load(f)
+else:
+    sess = login_fresh()
+
+print("\n=== 1. Testing mondia/getToken (no auth header) ===")
+st_r, out_r = raw_req(
+    "POST",
+    "mondia/getToken",
+    {"grant_type": "token", "refresh_token": sess.get("refresh_token", "")},
+    dev_id=sess["dev_id"],
+    send_auth=False,
+)
+print("mondia/getToken ->", st_r, out_r[:250])
+jr = {}
+try:
+    jr = json.loads(out_r)
+except Exception:
+    pass
+
+if st_r != 200 or not (jr.get("accessToken") or jr.get("token")):
+    print("Saved refresh_token expired/invalid -> logging in fresh...")
+    sess = login_fresh()
+    print("\n=== 1b. Testing mondia/getToken on fresh session ===")
+    st_r, out_r = raw_req(
+        "POST",
+        "mondia/getToken",
+        {"grant_type": "token", "refresh_token": sess["refresh_token"]},
+        dev_id=sess["dev_id"],
+        send_auth=False,
+    )
+    print("mondia/getToken (fresh) ->", st_r, out_r[:250])
+    try:
+        jr = json.loads(out_r)
+    except Exception:
+        jr = {}
+
+if jr.get("accessToken") or jr.get("token"):
+    print("refresh keys:", list(jr.keys()))
+    sess["token"] = jr.get("accessToken") or jr.get("token") or sess["token"]
+    sess["refresh_token"] = jr.get("refreshToken") or sess["refresh_token"]
+    sess["tg_token"] = jr.get("tgAccessToken") or jr.get("tgToken") or sess["tg_token"]
+    sess["tg_refresh"] = jr.get("tgRefreshToken") or sess.get("tg_refresh", "")
+    if jr.get("tgDeviceId"):
+        sess["dev_id"] = jr["tgDeviceId"]
+    with open("twist_session.json", "w") as f:
+        json.dump(sess, f, indent=2)
+
+token = sess["token"]
+tg_token = sess["tg_token"]
+tg_refresh = sess.get("tg_refresh", "")
+dev_id = sess["dev_id"]
+
+print("\n=== 2. Testing getPlaylistsSongs(5764333) WITHOUT TG-Token ===")
+st_p, out_p = raw_req("GET", "songs/getPlaylistsSongs/5764333", dev_id=dev_id, token=token)
+print("getPlaylistsSongs ->", st_p)
+track_id = "355012633"
+if st_p == 200:
+    items = json.loads(out_p).get("items", [])
+    if items:
+        track_id = str(items[0].get("song", {}).get("id") or track_id)
+    print(f"Found {len(items)} tracks, using track_id={track_id}")
+
+print(f"\n=== 3. Testing reportSongStreaming on {track_id} ===")
 guid = str(uuid.uuid4())
 for play_type, sec in [("Start", "0"), ("Progress", "30"), ("End", "180")]:
     body = {
-        "TrackId": "355012633", "Source": "Playlist", "SourceId": "5764333", "Seconds": sec,
-        "Guid": guid, "FileSource": "Stream", "LogPlayType": play_type, "AudioQuality": "high",
-        "description": "", "recommendationId": "",
+        "TrackId": track_id,
+        "Source": "Playlist",
+        "SourceId": "5764333",
+        "Seconds": sec,
+        "Guid": guid,
+        "FileSource": "Stream",
+        "LogPlayType": play_type,
+        "AudioQuality": "high",
+        "description": "",
+        "recommendationId": "",
     }
-    st_s, out_s = req("POST", "streaming/reportSongStreaming/355012633", body, use_tg=True)
-    print(f"  report({play_type}) -> {st_s}: {out_s[:120]}")
+    st_s, out_s = raw_req(
+        "POST",
+        f"streaming/reportSongStreaming/{track_id}",
+        body,
+        dev_id=dev_id,
+        token=token,
+        tg_token=tg_token,
+        tg_refresh=tg_refresh,
+    )
+    print(f"  report({play_type}) -> {st_s}: {out_s[:150]}")
     time.sleep(0.3)
 
-st_c, out_c = req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"})
+st_c, out_c = raw_req("POST", "loyalty/action/PLAYLIST_FAN_STREAMING", {"actionId": "PLAYLIST_FAN_STREAMING"}, dev_id=dev_id, token=token)
 print("claim ->", st_c, out_c[:150])
 
-_, out_a2 = req("GET", "user/v3/loyalty/achievements")
+_, out_a2 = raw_req("GET", "user/v3/loyalty/achievements", dev_id=dev_id, token=token)
 for cat in json.loads(out_a2).get("badges", []):
     for b in cat.get("badges", []):
         if b.get("id") == "PLAYLIST_FAN_STREAMING":
