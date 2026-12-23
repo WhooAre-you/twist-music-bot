@@ -53,7 +53,7 @@ def login_fresh():
     st, out = raw_req("POST", "Dlogin/sendCode", {"dial": phone}, dev_id=dev_id, send_auth=False)
     print("sendCode ->", st, out[:150])
     otp = input("OTP: ").strip()
-    st, out = raw_req("POST", "Dlogin/verify", {"dial": phone, "code": otp}, dev_id=dev_id, send_auth=False)
+    st, out = raw_req("POST", "Dlogin/verify", {"dial": phone, "verifyCode": otp}, dev_id=dev_id, send_auth=False)
     print("verify ->", st)
     j = json.loads(out)
     if st != 200 or not (j.get("accessToken") or j.get("token")):
@@ -79,7 +79,7 @@ if os.path.exists("twist_session.json"):
 else:
     sess = login_fresh()
 
-print("\n=== 1. Testing mondia/getToken (no auth header) ===")
+print("\n=== 1. Testing mondia/getToken ===")
 st_r, out_r = raw_req(
     "POST",
     "mondia/getToken",
@@ -87,7 +87,7 @@ st_r, out_r = raw_req(
     dev_id=sess["dev_id"],
     send_auth=False,
 )
-print("mondia/getToken ->", st_r, out_r[:250])
+print("mondia/getToken (no auth) ->", st_r, out_r[:250])
 jr = {}
 try:
     jr = json.loads(out_r)
@@ -97,7 +97,7 @@ except Exception:
 if st_r != 200 or not (jr.get("accessToken") or jr.get("token")):
     print("Saved refresh_token expired/invalid -> logging in fresh...")
     sess = login_fresh()
-    print("\n=== 1b. Testing mondia/getToken on fresh session ===")
+    print("\n=== 1b. Testing mondia/getToken on fresh session (no auth) ===")
     st_r, out_r = raw_req(
         "POST",
         "mondia/getToken",
@@ -105,11 +105,26 @@ if st_r != 200 or not (jr.get("accessToken") or jr.get("token")):
         dev_id=sess["dev_id"],
         send_auth=False,
     )
-    print("mondia/getToken (fresh) ->", st_r, out_r[:250])
+    print("mondia/getToken (fresh, no auth) ->", st_r, out_r[:250])
     try:
         jr = json.loads(out_r)
     except Exception:
         jr = {}
+    if not (jr.get("accessToken") or jr.get("token")):
+        print("=== 1c. Testing mondia/getToken on fresh session (WITH auth) ===")
+        st_r2, out_r2 = raw_req(
+            "POST",
+            "mondia/getToken",
+            {"grant_type": "token", "refresh_token": sess["refresh_token"]},
+            dev_id=sess["dev_id"],
+            token=sess["token"],
+            send_auth=True,
+        )
+        print("mondia/getToken (fresh, WITH auth) ->", st_r2, out_r2[:250])
+        try:
+            jr = json.loads(out_r2)
+        except Exception:
+            pass
 
 if jr.get("accessToken") or jr.get("token"):
     print("refresh keys:", list(jr.keys()))
